@@ -47,17 +47,10 @@ internal sealed class WhisperRunner
             "--no-prints", // verbose ログを抑制
         };
 
-        if (!string.IsNullOrWhiteSpace(options.Language) &&
-            !options.Language.Equals("auto", StringComparison.OrdinalIgnoreCase))
-        {
-            args.Add("-l");
-            args.Add(options.Language);
-        }
-        else
-        {
-            args.Add("-l");
-            args.Add("auto");
-        }
+        bool hasExplicitLanguage = !string.IsNullOrWhiteSpace(options.Language) &&
+            !options.Language.Equals("auto", StringComparison.OrdinalIgnoreCase);
+        args.Add("-l");
+        args.Add(hasExplicitLanguage ? options.Language! : "auto");
 
         if (options.TranslateToEnglish)
         {
@@ -77,42 +70,24 @@ internal sealed class WhisperRunner
 
         try
         {
-            using var process = Process.Start(psi)
-                ?? throw new SpeechRuntimeException("whisper-cli プロセスの起動に失敗しました。");
+            var (exitCode, stderr) = await ProcessRunner.RunAsync(
+                psi,
+                () => new SpeechRuntimeException("whisper-cli プロセスの起動に失敗しました。"),
+                stdinWriter: null,
+                cancellationToken);
 
-            var stderrBuilder = new StringBuilder();
-
-            process.OutputDataReceived += (_, _) => { /* stdout を drain（パイプ詰まり防止） */ };
-            process.ErrorDataReceived += (_, e) => { if (e.Data is not null) stderrBuilder.AppendLine(e.Data); };
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            try
-            {
-                await process.WaitForExitAsync(cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                // キャンセル時に子プロセスが孤児化しないように強制終了
-                try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
-                throw;
-            }
-
-            // 非同期出力ハンドラが完全にフラッシュされるよう、同期 WaitForExit() で確実に待つ
-            try { process.WaitForExit(); } catch { /* ignore */ }
-
-            if (process.ExitCode != 0)
+            if (exitCode != 0)
             {
                 throw new SpeechRuntimeException(
-                    $"whisper-cli の実行に失敗しました (exit {process.ExitCode})。",
-                    process.ExitCode, stderrBuilder.ToString());
+                    $"whisper-cli の実行に失敗しました (exit {exitCode})。",
+                    exitCode, stderr);
             }
 
             if (!File.Exists(jsonOutputPath))
             {
                 throw new SpeechRuntimeException(
                     "whisper-cli の出力JSONが見つかりません。",
-                    process.ExitCode, stderrBuilder.ToString());
+                    exitCode, stderr);
             }
 
             string json = await File.ReadAllTextAsync(jsonOutputPath, cancellationToken);

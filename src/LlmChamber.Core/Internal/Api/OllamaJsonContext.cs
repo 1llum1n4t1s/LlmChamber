@@ -14,6 +14,7 @@ namespace LlmChamber.Internal.Api;
 [JsonSerializable(typeof(EmbedRequest))]
 [JsonSerializable(typeof(EmbedResponse))]
 [JsonSerializable(typeof(OllamaMessage))]
+[JsonSerializable(typeof(OllamaRequestMessage))]
 [JsonSerializable(typeof(OllamaOptions))]
 [JsonSerializable(typeof(DeleteRequest))]
 [JsonSerializable(typeof(VersionResponse))]

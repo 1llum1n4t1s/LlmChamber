@@ -8,7 +8,7 @@ internal sealed class ChatRequest
     public required string Model { get; init; }
 
     [JsonPropertyName("messages")]
-    public required IReadOnlyList<OllamaMessage> Messages { get; init; }
+    public required IReadOnlyList<OllamaRequestMessage> Messages { get; init; }
 
     [JsonPropertyName("stream")]
     public bool Stream { get; init; } = true;
@@ -51,4 +51,19 @@ internal sealed class OllamaMessage
     [JsonPropertyName("images")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? Images { get; init; }
+}
+
+/// <summary>チャット要求用のメッセージ。画像は byte[] のまま保持し、直列化時に Base64 へ変換される。</summary>
+internal sealed class OllamaRequestMessage
+{
+    [JsonPropertyName("role")]
+    public required string Role { get; init; }
+
+    [JsonPropertyName("content")]
+    public required string Content { get; init; }
+
+    /// <summary>画像のリスト（multimodal モデル用）。JSON では Base64 文字列の配列になる。</summary>
+    [JsonPropertyName("images")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<byte[]>? Images { get; init; }
 }

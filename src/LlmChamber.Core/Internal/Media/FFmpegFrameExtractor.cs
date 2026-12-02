@@ -114,34 +114,17 @@ internal sealed class FFmpegFrameExtractor
         };
         foreach (var arg in args) psi.ArgumentList.Add(arg);
 
-        using var process = Process.Start(psi)
-            ?? throw new FFmpegRuntimeException("ffmpeg プロセスの起動に失敗しました。");
+        var (exitCode, stderr) = await ProcessRunner.RunAsync(
+            psi,
+            () => new FFmpegRuntimeException("ffmpeg プロセスの起動に失敗しました。"),
+            stdinWriter: null,
+            cancellationToken);
 
-        var stderrBuilder = new StringBuilder();
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) stderrBuilder.AppendLine(e.Data); };
-        process.OutputDataReceived += (_, _) => { /* stdout を drain（パイプ詰まり防止） */ };
-        process.BeginErrorReadLine();
-        process.BeginOutputReadLine();
-
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            // キャンセル時に ffmpeg を孤児化させない
-            try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
-            throw;
-        }
-
-        // 非同期出力ハンドラのフラッシュを保証
-        try { process.WaitForExit(); } catch { /* ignore */ }
-
-        if (process.ExitCode != 0)
+        if (exitCode != 0)
         {
             throw new FFmpegRuntimeException(
-                $"ffmpeg の実行に失敗しました (exit {process.ExitCode})。",
-                process.ExitCode, stderrBuilder.ToString());
+                $"ffmpeg の実行に失敗しました (exit {exitCode})。",
+                exitCode, stderr);
         }
     }
 }

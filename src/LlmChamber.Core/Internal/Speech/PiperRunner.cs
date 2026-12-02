@@ -88,48 +88,33 @@ internal sealed class PiperRunner
 
         Directory.CreateDirectory(Path.GetDirectoryName(outputWavPath)!);
 
-        using var process = Process.Start(psi)
-            ?? throw new SpeechRuntimeException("piper プロセスの起動に失敗しました。");
-
-        var stderrBuilder = new StringBuilder();
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) stderrBuilder.AppendLine(e.Data); };
         // RedirectStandardOutput=true だが piper の出力は --output_file で WAV に書き出すので
         // 通常 stdout は空。ただし起動初期に診断メッセージが出ると pipe バッファが詰まって
-        // WaitForExitAsync がデッドロックするため、ハンドラ登録 + BeginOutputReadLine で drain する
-        process.OutputDataReceived += (_, _) => { /* stdout を drain */ };
-        process.BeginErrorReadLine();
-        process.BeginOutputReadLine();
+        // WaitForExitAsync がデッドロックするため、ProcessRunner が stdout を drain する
+        var (exitCode, stderr) = await ProcessRunner.RunAsync(
+            psi,
+            () => new SpeechRuntimeException("piper プロセスの起動に失敗しました。"),
+            async (process, ct) =>
+            {
+                // テキストを stdin に流す
+                await process.StandardInput.WriteAsync(text.AsMemory(), ct);
+                await process.StandardInput.FlushAsync(ct);
+                process.StandardInput.Close();
+            },
+            cancellationToken);
 
-        try
-        {
-            // テキストを stdin に流す
-            await process.StandardInput.WriteAsync(text.AsMemory(), cancellationToken);
-            await process.StandardInput.FlushAsync(cancellationToken);
-            process.StandardInput.Close();
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            // キャンセル時に piper を孤児化させない
-            try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
-            throw;
-        }
-
-        // 非同期出力ハンドラのフラッシュを保証
-        try { process.WaitForExit(); } catch { /* ignore */ }
-
-        if (process.ExitCode != 0)
+        if (exitCode != 0)
         {
             throw new SpeechRuntimeException(
-                $"piper の実行に失敗しました (exit {process.ExitCode})。",
-                process.ExitCode, stderrBuilder.ToString());
+                $"piper の実行に失敗しました (exit {exitCode})。",
+                exitCode, stderr);
         }
 
         if (!File.Exists(outputWavPath))
         {
             throw new SpeechRuntimeException(
                 "piper の出力WAVファイルが見つかりません。",
-                process.ExitCode, stderrBuilder.ToString());
+                exitCode, stderr);
         }
     }
 }

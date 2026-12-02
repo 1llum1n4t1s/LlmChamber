@@ -17,10 +17,10 @@ internal sealed class GenerateRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OllamaOptions? Options { get; init; }
 
-    /// <summary>Base64エンコードされた画像のリスト（multimodal モデル用）。</summary>
+    /// <summary>画像のリスト（multimodal モデル用）。JSON では Base64 文字列の配列になる。</summary>
     [JsonPropertyName("images")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<string>? Images { get; init; }
+    public IReadOnlyList<byte[]>? Images { get; init; }
 }
 
 internal sealed class GenerateResponse : IOllamaApiResponse

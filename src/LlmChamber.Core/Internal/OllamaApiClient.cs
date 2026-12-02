@@ -55,7 +55,7 @@ internal sealed class OllamaApiClient
             Prompt = prompt,
             Stream = true,
             Options = OllamaOptions.FromInferenceOptions(options),
-            Images = EncodeImages(images),
+            Images = FilterImages(images),
         };
 
         await foreach (var chunk in PostStreamAsync<GenerateRequest, GenerateResponse>(
@@ -81,7 +81,7 @@ internal sealed class OllamaApiClient
             Prompt = prompt,
             Stream = false,
             Options = OllamaOptions.FromInferenceOptions(options),
-            Images = EncodeImages(images),
+            Images = FilterImages(images),
         };
 
         var response = await PostJsonAsync<GenerateRequest, GenerateResponse>(
@@ -91,22 +91,34 @@ internal sealed class OllamaApiClient
         return response.Response;
     }
 
-    /// <summary>byte[] 画像を Ollama API が要求する Base64 文字列に変換する。</summary>
-    internal static IReadOnlyList<string>? EncodeImages(IReadOnlyList<byte[]>? images)
+    /// <summary>
+    /// null・空の画像を除く。除くものが無ければ渡された一覧をそのまま返し、全て空なら null を返す。
+    /// Base64 への変換は JSON 直列化時に行われる。
+    /// </summary>
+    internal static IReadOnlyList<byte[]>? FilterImages(IReadOnlyList<byte[]>? images)
     {
         if (images is null || images.Count == 0) return null;
-        var encoded = new List<string>(images.Count);
+
+        int valid = 0;
         foreach (var image in images)
         {
-            if (image is null || image.Length == 0) continue;
-            encoded.Add(Convert.ToBase64String(image));
+            if (image is { Length: > 0 }) valid++;
         }
-        return encoded.Count > 0 ? encoded : null;
+
+        if (valid == 0) return null;
+        if (valid == images.Count) return images;
+
+        var filtered = new List<byte[]>(valid);
+        foreach (var image in images)
+        {
+            if (image is { Length: > 0 }) filtered.Add(image);
+        }
+        return filtered;
     }
 
     /// <summary>チャット（ストリーミング）。</summary>
     public async IAsyncEnumerable<string> ChatStreamAsync(
-        string model, IReadOnlyList<OllamaMessage> messages, InferenceOptions? options = null,
+        string model, IReadOnlyList<OllamaRequestMessage> messages, InferenceOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var request = new ChatRequest
@@ -130,7 +142,7 @@ internal sealed class OllamaApiClient
 
     /// <summary>チャット（一括）。</summary>
     public async Task<string> ChatCompleteAsync(
-        string model, IReadOnlyList<OllamaMessage> messages, InferenceOptions? options = null,
+        string model, IReadOnlyList<OllamaRequestMessage> messages, InferenceOptions? options = null,
         CancellationToken cancellationToken = default)
     {
         var request = new ChatRequest

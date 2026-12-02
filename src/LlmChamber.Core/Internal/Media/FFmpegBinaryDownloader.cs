@@ -72,7 +72,8 @@ internal sealed class FFmpegBinaryDownloader
 
         try
         {
-            await DownloadFileAsync(downloadUrl, archivePath, progress, cancellationToken);
+            await HttpFileDownloader.DownloadAsync(
+                _httpClient, downloadUrl, archivePath, progress, "FFmpegをダウンロード中...", cancellationToken);
 
             progress?.Report(new DownloadProgress(0, null, null, "展開中..."));
             Directory.CreateDirectory(extractDir);
@@ -143,38 +144,10 @@ internal sealed class FFmpegBinaryDownloader
         Process process,
         CancellationToken cancellationToken)
     {
-        // 後読みでは大量のstderrでpipeが詰まるため、終了待機より先に吸い出す。
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
-
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch
-            {
-                // 呼び出し元のキャンセルを優先する。
-            }
-
-            // 終了・stderrの回収失敗で、元のキャンセルを置き換えない。
-            try { await process.WaitForExitAsync(CancellationToken.None); } catch { /* ベストエフォート */ }
-            try { await stderrTask; } catch { /* ベストエフォート */ }
-            throw;
-        }
-
-        string error = await stderrTask;
-        if (process.ExitCode != 0)
-        {
-            throw new MediaException($"tar 展開に失敗しました (exit {process.ExitCode}): {error}");
-        }
+        await TarProcessWaiter.WaitAsync(
+            process,
+            (exitCode, error) => new MediaException($"tar 展開に失敗しました (exit {exitCode}): {error}"),
+            cancellationToken);
     }
 
     /// <summary>展開ディレクトリの bin/ 配下を ffmpegDir 直下にフラット化する。</summary>
@@ -192,7 +165,7 @@ internal sealed class FFmpegBinaryDownloader
         }
 
         string expectedPath = Path.Combine(ffmpegDir, executableName);
-        if (os != OsPlatform.Windows && !OperatingSystem.IsWindows() && File.Exists(expectedPath))
+        if (os != OsPlatform.Windows && File.Exists(expectedPath))
         {
             // ffmpeg / ffprobe 両方に実行権限を付与
             foreach (string file in Directory.EnumerateFiles(ffmpegDir))
@@ -200,23 +173,9 @@ internal sealed class FFmpegBinaryDownloader
                 string fileName = Path.GetFileName(file);
                 if (fileName is "ffmpeg" or "ffprobe" or "ffplay")
                 {
-                    File.SetUnixFileMode(file,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-                        UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                    UnixFileModes.MakeExecutable(file);
                 }
             }
         }
-    }
-
-    private async Task DownloadFileAsync(
-        string url, string targetPath, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
-    {
-        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        long? totalBytes = response.Content.Headers.ContentLength;
-        await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await HttpFileDownloader.DownloadAsync(contentStream, totalBytes, targetPath, progress, "FFmpegをダウンロード中...", cancellationToken);
     }
 }

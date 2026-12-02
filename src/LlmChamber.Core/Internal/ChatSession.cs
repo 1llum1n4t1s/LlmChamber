@@ -188,11 +188,11 @@ internal sealed class ChatSession : IChatSession
         return preset?.DefaultInferenceOptions;
     }
 
-    private IReadOnlyList<OllamaMessage> BuildOllamaMessages()
+    private IReadOnlyList<OllamaRequestMessage> BuildOllamaMessages()
     {
         lock (_historyLock)
         {
-            return _history.Select(m => new OllamaMessage
+            return _history.Select(m => new OllamaRequestMessage
             {
                 Role = m.Role switch
                 {
@@ -202,7 +202,7 @@ internal sealed class ChatSession : IChatSession
                     _ => "user",
                 },
                 Content = m.Content,
-                Images = OllamaApiClient.EncodeImages(m.Images),
+                Images = OllamaApiClient.FilterImages(m.Images),
             }).ToList();
         }
     }

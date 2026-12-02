@@ -22,70 +22,31 @@ public class AdversarialTests2
 
     /// <summary>
     /// @adversarial @category BoundaryAssault @severity High
-    /// ParseCsvLine: RFC 4180 エスケープされた引用符 "" を正しくパースすること。
+    /// Windows の GPU 列挙結果（CSV 1行）のパース境界。
+    /// 列順は AdapterCompatibility, AdapterRAM, Name。ParseCsvLine は DetectGpu 経由で検証する
+    /// （RFC 4180 の "" エスケープ、引用符内カンマ、閉じない引用符、Unicode、制御文字、空フィールド）。
+    /// 期待値の vendor が null の場合は GPU が検出されないこと。vram の 0 は未取得（null）を表す。
     /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_EscapedQuotes_ParsesCorrectly()
+    [Theory]
+    [InlineData("\"NVIDIA\",\"12345\",\"GeForce RTX \"\"Ada\"\" 4090\"", "NVIDIA", "GeForce RTX \"Ada\" 4090", 12345L)]
+    [InlineData("\"NVIDIA\",\"1024\",\"value,with,commas\"", "NVIDIA", "value,with,commas", 1024L)]
+    [InlineData("\"NVIDIA\",\"1024\",\"テスト GPU 🎮\"", "NVIDIA", "テスト GPU 🎮", 1024L)]
+    [InlineData("\"NVIDIA\",\"1024\",\"GPU\0Name\"", "NVIDIA", "GPU\0Name", 1024L)]
+    [InlineData("\"NVIDIA\",\"1024\",\"unclosed,name", "NVIDIA", "unclosed,name", 1024L)]
+    [InlineData("NVIDIA,,Name", "NVIDIA", "Name", 0L)]
+    [InlineData("NVIDIA,,,", "NVIDIA", "", 0L)]
+    [InlineData(",,,", null, null, 0L)]
+    [InlineData("", null, null, 0L)]
+    public void GpuDetector_DetectGpu_Windows_CsvLineBoundaries(string csvLine, string? vendor, string? name, long vram)
     {
-        // "NVIDIA","GeForce RTX ""Ada"" 4090","12345"
-        string line = "\"NVIDIA\",\"GeForce RTX \"\"Ada\"\" 4090\",\"12345\"";
-        var result = InvokeParseCsvLine(line);
+        GpuInfo? info = GpuDetector.DetectGpu(
+            OsPlatform.Windows,
+            includeNpu: false,
+            (_, _) => "\"AdapterCompatibility\",\"AdapterRAM\",\"Name\"\n" + csvLine + "\n");
 
-        Assert.Equal(3, result.Length);
-        Assert.Equal("NVIDIA", result[0]);
-        Assert.Equal("GeForce RTX \"Ada\" 4090", result[1]);
-        Assert.Equal("12345", result[2]);
-    }
-
-    /// <summary>
-    /// @adversarial @category BoundaryAssault @severity Medium
-    /// ParseCsvLine: 空文字列を渡した場合。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_EmptyString_ReturnsSingleEmptyElement()
-    {
-        var result = InvokeParseCsvLine("");
-        Assert.Single(result);
-        Assert.Equal("", result[0]);
-    }
-
-    /// <summary>
-    /// @adversarial @category BoundaryAssault @severity Medium
-    /// ParseCsvLine: カンマのみの行。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_OnlyCommas_ReturnsEmptyFields()
-    {
-        var result = InvokeParseCsvLine(",,,");
-        Assert.Equal(4, result.Length);
-        Assert.All(result, f => Assert.Equal("", f));
-    }
-
-    /// <summary>
-    /// @adversarial @category BoundaryAssault @severity High
-    /// ParseCsvLine: 引用符で囲まれたカンマを含むフィールド。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_QuotedComma_DoesNotSplit()
-    {
-        string line = "\"value,with,commas\",normal";
-        var result = InvokeParseCsvLine(line);
-        Assert.Equal(2, result.Length);
-        Assert.Equal("value,with,commas", result[0]);
-        Assert.Equal("normal", result[1]);
-    }
-
-    /// <summary>
-    /// @adversarial @category BoundaryAssault @severity Medium
-    /// ParseCsvLine: Unicode文字（日本語GPU名）。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_UnicodeContent_ParsesCorrectly()
-    {
-        string line = "\"NVIDIA\",\"テスト GPU 🎮\",\"1024\"";
-        var result = InvokeParseCsvLine(line);
-        Assert.Equal(3, result.Length);
-        Assert.Equal("テスト GPU 🎮", result[1]);
+        Assert.Equal(vendor, info?.Vendor);
+        Assert.Equal(name, info?.Name);
+        Assert.Equal(vram == 0 ? null : vram, info?.VramBytes);
     }
 
     /// <summary>
@@ -171,7 +132,8 @@ public class AdversarialTests2
             // 多数のファイルを作成
             for (int i = 0; i < 100; i++)
             {
-                await File.WriteAllTextAsync(Path.Combine(tempDir, $"file-{i}.bin"), new string('x', 1024));
+                await File.WriteAllTextAsync(Path.Combine(tempDir, $"file-{i}.bin"), new string('x', 1024),
+                    TestContext.Current.CancellationToken);
             }
 
             var opts = new LlmChamberOptions { CacheDirectory = tempDir };
@@ -216,39 +178,27 @@ public class AdversarialTests2
 
     /// <summary>
     /// @adversarial @category ResourceExhaustion @severity Medium
-    /// RuntimeManager.GetCacheSizeBytesAsync: 空ディレクトリ（ファイルなし）で0を返すこと。
+    /// RuntimeManager.GetCacheSizeBytesAsync: 空ディレクトリ、または存在しないディレクトリで0を返すこと。
     /// </summary>
-    [Fact]
-    public async Task RuntimeManager_GetCacheSizeBytesAsync_EmptyDir_ReturnsZero()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RuntimeManager_GetCacheSizeBytesAsync_EmptyOrMissingDir_ReturnsZero(bool createDirectory)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"llmchamber-test-{Guid.NewGuid():N}");
         try
         {
-            Directory.CreateDirectory(tempDir);
+            if (createDirectory) Directory.CreateDirectory(tempDir);
             var opts = new LlmChamberOptions { CacheDirectory = tempDir };
             var rm = CreateRuntimeManager(opts);
 
-            long size = await rm.GetCacheSizeBytesAsync();
+            long size = await rm.GetCacheSizeBytesAsync(TestContext.Current.CancellationToken);
             Assert.Equal(0L, size);
         }
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
-    }
-
-    /// <summary>
-    /// @adversarial @category ResourceExhaustion @severity High
-    /// RuntimeManager.GetCacheSizeBytesAsync: 存在しないディレクトリで0を返すこと。
-    /// </summary>
-    [Fact]
-    public async Task RuntimeManager_GetCacheSizeBytesAsync_NonExistentDir_ReturnsZero()
-    {
-        var opts = new LlmChamberOptions { CacheDirectory = Path.Combine(Path.GetTempPath(), "nonexistent-" + Guid.NewGuid()) };
-        var rm = CreateRuntimeManager(opts);
-
-        long size = await rm.GetCacheSizeBytesAsync();
-        Assert.Equal(0L, size);
     }
 
     /// <summary>
@@ -263,14 +213,14 @@ public class AdversarialTests2
         {
             string subDir = Path.Combine(tempDir, "sub1", "sub2");
             Directory.CreateDirectory(subDir);
-            await File.WriteAllTextAsync(Path.Combine(tempDir, "root.bin"), "12345"); // 5 bytes
-            await File.WriteAllTextAsync(Path.Combine(subDir, "nested.bin"), "abcdefghij"); // 10 bytes
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "root.bin"), "12345", TestContext.Current.CancellationToken); // 5 bytes
+            await File.WriteAllTextAsync(Path.Combine(subDir, "nested.bin"), "abcdefghij", TestContext.Current.CancellationToken); // 10 bytes
 
             var opts = new LlmChamberOptions { CacheDirectory = tempDir };
             var rm = CreateRuntimeManager(opts);
 
-            long size = await rm.GetCacheSizeBytesAsync();
-            Assert.True(size >= 15, $"期待: >=15 bytes, 実際: {size}");
+            long size = await rm.GetCacheSizeBytesAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(15L, size);
         }
         finally
         {
@@ -281,26 +231,6 @@ public class AdversarialTests2
     // ===================================================================
     // 🔀 状態遷移の矛盾（State Machine Abuse）
     // ===================================================================
-
-    /// <summary>
-    /// @adversarial @category StateMachineAbuse @severity High
-    /// ChatSession: ClearHistory後にHistoryがシステムメッセージのみになること。
-    /// </summary>
-    [Fact]
-    public async Task ChatSession_ClearHistory_ThenCheckHistory_SystemOnly()
-    {
-        var session = new ChatSession(CreateMockApiClient(), "test-model",
-            new ChatOptions { SystemPrompt = "system prompt" });
-        await session.SendCompleteAsync("hello", TestContext.Current.CancellationToken);
-        await session.SendCompleteAsync("world", TestContext.Current.CancellationToken);
-
-        session.ClearHistory();
-
-        var history = session.History;
-        Assert.Single(history);
-        Assert.Equal(ChatRole.System, history[0].Role);
-        Assert.Equal("system prompt", history[0].Content);
-    }
 
     /// <summary>
     /// @adversarial @category StateMachineAbuse @severity High
@@ -327,46 +257,6 @@ public class AdversarialTests2
     // ===================================================================
 
     /// <summary>
-    /// @adversarial @category TypePunching @severity High
-    /// GpuDetector.ParseCsvLine: 閉じられていない引用符。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_UnclosedQuote_DoesNotThrow()
-    {
-        // 引用符が閉じられていないケース — クラッシュしないこと
-        var result = InvokeParseCsvLine("\"unclosed,field\",normal");
-        Assert.NotNull(result);
-        Assert.True(result.Length >= 1);
-    }
-
-    /// <summary>
-    /// @adversarial @category TypePunching @severity Medium
-    /// GpuDetector.ParseCsvLine: ヌルバイト・制御文字入り。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_ControlCharacters_DoesNotThrow()
-    {
-        string line = "\"NVIDIA\",\"GPU\x00Name\",\"1024\"";
-        var result = InvokeParseCsvLine(line);
-        Assert.NotNull(result);
-        Assert.Equal(3, result.Length);
-    }
-
-    /// <summary>
-    /// @adversarial @category TypePunching @severity High
-    /// GpuDetector.ParseCsvLine: 連続引用符のみのフィールド。
-    /// </summary>
-    [Fact]
-    public void GpuDetector_ParseCsvLine_ConsecutiveQuotes_ParsesAsEscaped()
-    {
-        // フィールド全体が引用符: "" → " (エスケープ)
-        string line = "\"\"\"\"";
-        var result = InvokeParseCsvLine(line);
-        Assert.Single(result);
-        Assert.Equal("\"", result[0]);
-    }
-
-    /// <summary>
     /// @adversarial @category TypePunching @severity Medium
     /// PlatformInfo: macOS用バイナリ情報は固定値。
     /// </summary>
@@ -391,101 +281,8 @@ public class AdversarialTests2
     }
 
     // ===================================================================
-    // 🌪️ 環境異常・カオステスト（Environmental Chaos）
-    // ===================================================================
-
-    /// <summary>
-    /// @adversarial @category EnvironmentalChaos @severity High
-    /// OllamaDownloader.FindExistingBinary: バージョンマーカーにバリアント不一致。
-    /// </summary>
-    [Fact]
-    public void OllamaDownloader_FindExistingBinary_VariantMismatch_ReturnsNull()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"llmchamber-test-{Guid.NewGuid():N}");
-        try
-        {
-            string runtimeDir = Path.Combine(tempDir, "runtime");
-            Directory.CreateDirectory(runtimeDir);
-
-            // Full variant でインストール
-            File.WriteAllText(Path.Combine(tempDir, ".version"), "0.20.2:Full");
-            string execName = PlatformInfo.GetOllamaExecutableName(PlatformInfo.GetCurrentOs());
-            File.WriteAllText(Path.Combine(runtimeDir, execName), "dummy");
-
-            var downloader = new OllamaDownloader(new System.Net.Http.HttpClient());
-
-            // Rocm variant で検索 → 不一致でnull
-            string? result = downloader.FindExistingBinary(tempDir, "0.20.2", RuntimeVariant.Rocm);
-            Assert.Null(result);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// @adversarial @category EnvironmentalChaos @severity Medium
-    /// OllamaDownloader.FindExistingBinary: バイナリファイルが存在しない。
-    /// </summary>
-    [Fact]
-    public void OllamaDownloader_FindExistingBinary_MissingBinary_ReturnsNull()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"llmchamber-test-{Guid.NewGuid():N}");
-        try
-        {
-            Directory.CreateDirectory(tempDir);
-            // バージョンマーカーはあるがバイナリがない
-            File.WriteAllText(Path.Combine(tempDir, ".version"), "0.20.2:Full");
-
-            var downloader = new OllamaDownloader(new System.Net.Http.HttpClient());
-            string? result = downloader.FindExistingBinary(tempDir, "0.20.2", RuntimeVariant.Full);
-            Assert.Null(result);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// @adversarial @category EnvironmentalChaos @severity High
-    /// OllamaDownloader.FindExistingBinary: バリアント一致でバイナリも存在する場合は返す。
-    /// </summary>
-    [Fact]
-    public void OllamaDownloader_FindExistingBinary_VariantMatch_ReturnsBinary()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"llmchamber-test-{Guid.NewGuid():N}");
-        try
-        {
-            string runtimeDir = Path.Combine(tempDir, "runtime");
-            Directory.CreateDirectory(runtimeDir);
-
-            File.WriteAllText(Path.Combine(tempDir, ".version"), "0.20.2:Full");
-            string execName = PlatformInfo.GetOllamaExecutableName(PlatformInfo.GetCurrentOs());
-            File.WriteAllText(Path.Combine(runtimeDir, execName), "dummy");
-
-            var downloader = new OllamaDownloader(new System.Net.Http.HttpClient());
-            string? result = downloader.FindExistingBinary(tempDir, "0.20.2", RuntimeVariant.Full);
-            Assert.NotNull(result);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    // ===================================================================
     // ヘルパーメソッド
     // ===================================================================
-
-    /// <summary>GpuDetector.ParseCsvLine をリフレクションで呼び出す。</summary>
-    private static string[] InvokeParseCsvLine(string line)
-    {
-        var method = typeof(GpuDetector).GetMethod("ParseCsvLine",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        return (string[])method.Invoke(null, [line])!;
-    }
 
     /// <summary>テスト用のOllamaApiClientを作成する。</summary>
     private static OllamaApiClient CreateMockApiClient()

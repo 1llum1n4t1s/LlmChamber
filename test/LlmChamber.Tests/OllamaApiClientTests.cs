@@ -189,7 +189,7 @@ public sealed class OllamaApiClientTests
             case "chat":
                 await foreach (string _ in apiClient.ChatStreamAsync(
                     "model",
-                    [new OllamaMessage { Role = "user", Content = "prompt" }],
+                    [new OllamaRequestMessage { Role = "user", Content = "prompt" }],
                     cancellationToken: TestContext.Current.CancellationToken))
                 {
                 }

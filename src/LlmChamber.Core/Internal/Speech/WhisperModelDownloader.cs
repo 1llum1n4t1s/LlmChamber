@@ -57,13 +57,8 @@ internal sealed class WhisperModelDownloader
 
         try
         {
-            using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            long? totalBytes = response.Content.Headers.ContentLength;
-
-            await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await HttpFileDownloader.DownloadAsync(contentStream, totalBytes, tmpPath, progress,
-                $"Whisperモデル {fileName} ダウンロード中...", cancellationToken);
+            await HttpFileDownloader.DownloadAsync(
+                _httpClient, url, tmpPath, progress, $"Whisperモデル {fileName} ダウンロード中...", cancellationToken);
 
             // アトミックリネーム（File.Delete→File.Move の TOCTOU を避ける）
             File.Move(tmpPath, modelPath, overwrite: true);

@@ -108,7 +108,8 @@ internal sealed class OllamaDownloader
             // ダウンロード
             try
             {
-                await DownloadFileAsync(downloadUrl, tmpDownloadPath, progress, cancellationToken);
+                await HttpFileDownloader.DownloadAsync(
+                    _httpClient, downloadUrl, tmpDownloadPath, progress, "ダウンロード中...", cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not RuntimeInstallException)
             {
@@ -166,25 +167,6 @@ internal sealed class OllamaDownloader
         }
 
         return installedMarker == expectedMarker ? binaryPath : null;
-    }
-
-    /// <summary>ダウンロードURLを構築する（テスト用に公開）。</summary>
-    internal static string BuildDownloadUrl(string version, OsPlatform os, CpuArchitecture arch, RuntimeVariant variant)
-    {
-        string fileName = PlatformInfo.GetDownloadFileName(os, arch, variant);
-        return string.Format(GithubReleaseUrlTemplate, version, fileName);
-    }
-
-    private async Task DownloadFileAsync(
-        string url, string targetPath, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
-    {
-        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        long? totalBytes = response.Content.Headers.ContentLength;
-
-        await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await HttpFileDownloader.DownloadAsync(contentStream, totalBytes, targetPath, progress, "ダウンロード中...", cancellationToken);
     }
 
     private static async Task ExtractAsync(string archivePath, string extractDir, OsPlatform os, CancellationToken cancellationToken)
@@ -245,42 +227,12 @@ internal sealed class OllamaDownloader
         string archivePath,
         CancellationToken cancellationToken)
     {
-        // Wait後の読み取りでは、tarが大量にstderrを出力したときに
-        // pipeバッファが埋まりデッドロックするため、先に非同期で吸い出す。
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
-
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch
-            {
-                // 呼び出し元のキャンセルを優先する。
-            }
-
-            // 終了・stderrの回収失敗で、元のキャンセルを置き換えない。
-            try { await process.WaitForExitAsync(CancellationToken.None); } catch { /* ベストエフォート */ }
-            try { await stderrTask; } catch { /* ベストエフォート */ }
-
-            throw;
-        }
-
-        string error = await stderrTask;
-        if (process.ExitCode != 0)
-        {
-            throw new RuntimeInstallException(
-                $"tar展開に失敗しました (exit {process.ExitCode}): {error}",
-                archivePath: archivePath);
-        }
+        await TarProcessWaiter.WaitAsync(
+            process,
+            (exitCode, error) => new RuntimeInstallException(
+                $"tar展開に失敗しました (exit {exitCode}): {error}",
+                archivePath: archivePath),
+            cancellationToken);
     }
 
     private static void MoveExtractedBinary(string extractDir, string runtimeDir, string executableName, OsPlatform os)
@@ -309,12 +261,9 @@ internal sealed class OllamaDownloader
 
         // Linux/macOSでは実行権限を付与
         string finalBinaryPath = Path.Combine(runtimeDir, executableName);
-        if (os != OsPlatform.Windows && !OperatingSystem.IsWindows())
+        if (os != OsPlatform.Windows)
         {
-            File.SetUnixFileMode(finalBinaryPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            UnixFileModes.MakeExecutable(finalBinaryPath);
         }
     }
 

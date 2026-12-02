@@ -76,7 +76,8 @@ internal sealed class PiperBinaryDownloader
 
         try
         {
-            await DownloadFileAsync(downloadUrl, archivePath, progress, cancellationToken);
+            await HttpFileDownloader.DownloadAsync(
+                _httpClient, downloadUrl, archivePath, progress, "Piperバイナリをダウンロード中...", cancellationToken);
 
             progress?.Report(new DownloadProgress(0, null, null, "展開中..."));
             Directory.CreateDirectory(extractDir);
@@ -145,23 +146,9 @@ internal sealed class PiperBinaryDownloader
         }
 
         string expectedPath = Path.Combine(piperDir, binaryName);
-        if (os != OsPlatform.Windows && !OperatingSystem.IsWindows() && File.Exists(expectedPath))
+        if (os != OsPlatform.Windows && File.Exists(expectedPath))
         {
-            File.SetUnixFileMode(expectedPath,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            UnixFileModes.MakeExecutable(expectedPath);
         }
-    }
-
-    private async Task DownloadFileAsync(
-        string url, string targetPath, IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
-    {
-        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        long? totalBytes = response.Content.Headers.ContentLength;
-        await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await HttpFileDownloader.DownloadAsync(contentStream, totalBytes, targetPath, progress, "Piperバイナリをダウンロード中...", cancellationToken);
     }
 }

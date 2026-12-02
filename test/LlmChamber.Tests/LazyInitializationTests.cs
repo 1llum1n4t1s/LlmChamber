@@ -29,40 +29,21 @@ public class LazyInitializationTests
         Assert.Null(localLlm.Media);
     }
 
-    [Fact]
-    public void LocalLlm_UseSpeech_ReturnsNonNullSession()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LocalLlm_Use_ExposesSessionViaProperty_AndSecondCallReturnsSameInstance(bool speech)
     {
         using var localLlm = CreateLocalLlm();
-        var speech = localLlm.UseSpeech();
-        Assert.NotNull(speech);
-        Assert.Same(speech, localLlm.Speech);
-    }
 
-    [Fact]
-    public void LocalLlm_UseMedia_ReturnsNonNullSession()
-    {
-        using var localLlm = CreateLocalLlm();
-        var video = localLlm.UseMedia();
-        Assert.NotNull(video);
-        Assert.Same(video, localLlm.Media);
-    }
-
-    [Fact]
-    public void LocalLlm_UseSpeech_CalledTwice_ReturnsSameInstance()
-    {
-        using var localLlm = CreateLocalLlm();
-        var first = localLlm.UseSpeech();
-        var second = localLlm.UseSpeech(new SpeechOptions { WhisperModel = WhisperModelSize.Small });
         // 2回目は最初のインスタンスを返す（オプションは無視される）
-        Assert.Same(first, second);
-    }
+        object first = speech ? localLlm.UseSpeech() : localLlm.UseMedia();
+        object second = speech
+            ? localLlm.UseSpeech(new SpeechOptions { WhisperModel = WhisperModelSize.Small })
+            : localLlm.UseMedia(new MediaOptions());
 
-    [Fact]
-    public void LocalLlm_UseMedia_CalledTwice_ReturnsSameInstance()
-    {
-        using var localLlm = CreateLocalLlm();
-        var first = localLlm.UseMedia();
-        var second = localLlm.UseMedia(new MediaOptions());
+        Assert.NotNull(first);
+        Assert.Same(first, speech ? localLlm.Speech : localLlm.Media);
         Assert.Same(first, second);
     }
 
