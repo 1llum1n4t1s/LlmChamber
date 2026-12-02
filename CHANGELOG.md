@@ -4,7 +4,7 @@ Git のバージョン記録・コミット差分と既存の変更履歴をも�
 
 ## 未リリース
 
-- `LlmChamber.Avalonia` が参照する Avalonia を 12.1.4 から 12.2.0 に更新。
+- `LlmChamber.Avalonia` が参照する Avalonia を 12.1.4 から 12.2.1 に更新。
 
 ## [1.0.9] — 2026-11-18
 

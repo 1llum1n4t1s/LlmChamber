@@ -9,7 +9,7 @@ LlmChamber は .NET アプリからローカル LLM を利用するライブラ�
 | `src/LlmChamber.Core/` | 公開 API、Ollama 管理、Speech/Media の共通実装。`net11.0`、`IsPackable=false` |
 | `src/LlmChamber/` | ヘッドレス向け公開パッケージ（`net11.0`） |
 | `src/LlmChamber.Wpf/`、`src/LlmChamber.WinForms/` | Windows UI（`net11.0-windows`） |
-| `src/LlmChamber.Avalonia/` | Avalonia 12.2.0 のコントロール（`net11.0`） |
+| `src/LlmChamber.Avalonia/` | Avalonia 12.2.1 のコントロール（`net11.0`） |
 | `src/LlmChamber.SuperResolution/` | Windows 専用の任意モジュール。非公開 |
 | `samples/`、`test/` | 利用例、ユニット・統合テスト |
 
