@@ -36,6 +36,12 @@ public class OllamaModelsTests
     }
 
     [Fact]
+    public void FindPreset_WithNull_ReturnsNull()
+    {
+        Assert.Null(OllamaModels.FindPreset(null!));
+    }
+
+    [Fact]
     public void ResolveModelTag_WithPresetId_ReturnsOllamaTag()
     {
         string tag = OllamaModels.ResolveModelTag("gemma4-e2b");

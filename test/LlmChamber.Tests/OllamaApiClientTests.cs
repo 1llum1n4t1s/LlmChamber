@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using LlmChamber.Internal;
 using LlmChamber.Internal.Api;
 using Xunit;
@@ -166,10 +167,120 @@ public sealed class OllamaApiClientTests
         Assert.True(handler.RequestContent.IsDisposed);
     }
 
+    [Fact]
+    public async Task GenerateStreamAsync_GiantSingleLine_ReturnsTheWholeResponse()
+    {
+        string value = new('X', 10 * 1024 * 1024);
+
+        List<string> items = await ReadGenerateStreamAsync(
+            NdjsonContent($"{{\"response\":\"{value}\"}}"), TestContext.Current.CancellationToken);
+
+        Assert.Equal([value], items);
+    }
+
+    [Fact]
+    public async Task GenerateStreamAsync_EmptyStream_ReturnsNothing()
+    {
+        List<string> items = await ReadGenerateStreamAsync(NdjsonContent(""), TestContext.Current.CancellationToken);
+
+        Assert.Empty(items);
+    }
+
+    [Theory]
+    [InlineData("{\"key\":\"value\"\n{\"incomplete\n")]
+    [InlineData("{\"key\":\"value\",}\n")]
+    [InlineData("}{}{not json at all}{{\n")]
+    public async Task GenerateStreamAsync_MalformedJson_ThrowsJsonException(string malformedNdjson)
+    {
+        await Assert.ThrowsAsync<JsonException>(() => ReadGenerateStreamAsync(NdjsonContent(malformedNdjson), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task GenerateStreamAsync_WithACancelledToken_ThrowsTheCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ReadGenerateStreamAsync(NdjsonContent("{\"response\":\"a\"}\n"), cts.Token));
+    }
+
+    [Fact]
+    public async Task GenerateStreamAsync_ReturnsTheFirstResponseBeforeTheCancellation()
+    {
+        (IAsyncEnumerator<string> enumerator, CancellationTokenSource cts) = await StartTwoLineStreamAsync();
+        await using (enumerator)
+        using (cts)
+        {
+            Assert.Equal("first", enumerator.Current);
+        }
+    }
+
+    [Fact]
+    public async Task GenerateStreamAsync_CancelledAfterTheFirstResponse_ThrowsTheCancellation()
+    {
+        (IAsyncEnumerator<string> enumerator, CancellationTokenSource cts) = await StartTwoLineStreamAsync();
+        await using (enumerator)
+        using (cts)
+        {
+            await cts.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await enumerator.MoveNextAsync());
+        }
+    }
+
+    private static async Task<(IAsyncEnumerator<string>, CancellationTokenSource)> StartTwoLineStreamAsync()
+    {
+        const string firstLine = "{\"response\":\"first\"}\n";
+        var content = new StreamContent(new LineSeparatedStream(
+            Encoding.UTF8.GetBytes(firstLine + "{\"response\":\"second\"}\n"),
+            Encoding.UTF8.GetByteCount(firstLine)));
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        var httpClient = CreateHttpClient(handler);
+        var apiClient = new OllamaApiClient(httpClient);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        IAsyncEnumerator<string> enumerator = apiClient.GenerateStreamAsync(
+            "model", "prompt", cancellationToken: cts.Token).GetAsyncEnumerator(cts.Token);
+        await enumerator.MoveNextAsync();
+        return (enumerator, cts);
+    }
+
+    private static StringContent NdjsonContent(string body) => new(body, Encoding.UTF8, "application/x-ndjson");
+
+    private static async Task<List<string>> ReadGenerateStreamAsync(
+        HttpContent content,
+        CancellationToken cancellationToken)
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        using var httpClient = CreateHttpClient(handler);
+        var apiClient = new OllamaApiClient(httpClient);
+        var items = new List<string>();
+
+        await foreach (string item in apiClient.GenerateStreamAsync(
+            "model", "prompt", cancellationToken: cancellationToken))
+        {
+            items.Add(item);
+        }
+
+        return items;
+    }
+
     private static HttpClient CreateHttpClient(HttpMessageHandler handler) => new(handler)
     {
         BaseAddress = new Uri("http://localhost:11434"),
     };
+
+    /// <summary>最初の行と次の行が別々の非同期読み取りになるストリーム。</summary>
+    private sealed class LineSeparatedStream(byte[] content, int firstLineLength) : MemoryStream(content)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (Position < firstLineLength)
+                buffer = buffer[..Math.Min(buffer.Length, firstLineLength - (int)Position)];
+
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
     {
@@ -216,6 +327,7 @@ public sealed class OllamaApiClientTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             RequestUris.Add(request.RequestUri!);
             if (trackRequestContent && request.Content is not null)
             {

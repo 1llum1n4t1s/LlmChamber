@@ -55,7 +55,7 @@ public class ChatSessionTests
         var apiClient = CreateMockApiClient();
         var session = new ChatSession(apiClient, "test-model");
 
-        Assert.NotNull(session.Options);
+        Assert.Equal(new ChatOptions(), session.Options);
     }
 
     private static OllamaApiClient CreateMockApiClient()

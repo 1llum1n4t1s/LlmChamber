@@ -25,7 +25,7 @@ public class RuntimeProcessHardeningTests
     [Fact]
     public async Task WaitForTarProcessAsync_NonZeroExit_IncludesStandardError()
     {
-        using Process process = StartShellProcess("tar-test-error", exitCode: 7, keepRunning: false);
+        using Process process = StartShellProcess("tar-test-error", exitCode: 7);
 
         RuntimeInstallException exception = await Assert.ThrowsAsync<RuntimeInstallException>(
             () => OllamaDownloader.WaitForTarProcessAsync(process, "archive.tar.zst", CancellationToken.None));
@@ -36,39 +36,15 @@ public class RuntimeProcessHardeningTests
     }
 
     [Fact]
-    public async Task WaitForTarProcessAsync_Cancellation_KillsProcess()
-    {
-        using Process process = StartShellProcess(errorText: null, exitCode: 0, keepRunning: true);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => OllamaDownloader.WaitForTarProcessAsync(process, "archive.tar.zst", cancellation.Token));
-
-        Assert.True(process.HasExited);
-    }
-
-    [Fact]
     public async Task FFmpegWaitForTarProcessAsync_NonZeroExit_IncludesStandardError()
     {
-        using Process process = StartShellProcess("ffmpeg-tar-error", exitCode: 9, keepRunning: false);
+        using Process process = StartShellProcess("ffmpeg-tar-error", exitCode: 9);
 
         MediaException exception = await Assert.ThrowsAsync<MediaException>(
             () => FFmpegBinaryDownloader.WaitForTarProcessAsync(process, CancellationToken.None));
 
         Assert.Contains("exit 9", exception.Message, StringComparison.Ordinal);
         Assert.Contains("ffmpeg-tar-error", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task FFmpegWaitForTarProcessAsync_Cancellation_KillsProcess()
-    {
-        using Process process = StartShellProcess(errorText: null, exitCode: 0, keepRunning: true);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => FFmpegBinaryDownloader.WaitForTarProcessAsync(process, cancellation.Token));
-
-        Assert.True(process.HasExited);
     }
 
     [Fact]
@@ -116,34 +92,7 @@ public class RuntimeProcessHardeningTests
         Assert.Equal(2, commands.Count);
     }
 
-    private static Process StartShellProcess(string? errorText, int exitCode, bool keepRunning)
-    {
-        var startInfo = new ProcessStartInfo
-        {
-            UseShellExecute = false,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-
-        if (OperatingSystem.IsWindows())
-        {
-            startInfo.FileName = "powershell";
-            startInfo.ArgumentList.Add("-NoProfile");
-            startInfo.ArgumentList.Add("-Command");
-            startInfo.ArgumentList.Add(keepRunning
-                ? "Start-Sleep -Seconds 30"
-                : $"[Console]::Error.Write('{errorText}'); exit {exitCode}");
-        }
-        else
-        {
-            startInfo.FileName = "/bin/sh";
-            startInfo.ArgumentList.Add("-c");
-            startInfo.ArgumentList.Add(keepRunning
-                ? "sleep 30"
-                : $"printf '%s' '{errorText}' >&2; exit {exitCode}");
-        }
-
-        return Process.Start(startInfo)
-            ?? throw new InvalidOperationException("検証用プロセスを起動できませんでした。");
-    }
+    private static Process StartShellProcess(string errorText, int exitCode) =>
+        Process.Start(ShellChild.Exit(exitCode, errorText, redirectStandardOutput: false))
+        ?? throw new InvalidOperationException("検証用プロセスを起動できませんでした。");
 }

@@ -6,40 +6,94 @@ namespace LlmChamber.Tests;
 
 public class ProcessRunnerTests
 {
+    private static readonly Func<Exception> StartFailed = () => new InvalidOperationException("start failed");
+
+    [Fact]
+    public async Task RunAsync_ASilentSuccess()
+    {
+        var result = await ProcessRunner.RunAsync(
+            ShellChild.Silent(), StartFailed, stdinWriter: null, TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, ""), result);
+    }
+
     [Fact]
     public async Task RunAsync_NonZeroExit_ReturnsExitCodeAndStandardError()
     {
-        ProcessStartInfo startInfo = CreateShellStartInfo("runner-error", exitCode: 7, keepRunning: false);
+        var result = await ProcessRunner.RunAsync(
+            ShellChild.Exit(7, "runner-error"), StartFailed, stdinWriter: null, TestContext.Current.CancellationToken);
 
-        var (exitCode, stderr) = await ProcessRunner.RunAsync(
-            startInfo,
-            () => new InvalidOperationException("start failed"),
+        Assert.Equal((7, ShellChild.Line("runner-error")), result);
+    }
+
+    [Fact]
+    public async Task RunAsync_AStdinWriter_FeedsTheChildBeforeWaiting()
+    {
+        var result = await ProcessRunner.RunAsync(
+            ShellChild.EchoStandardInputToStandardError(),
+            StartFailed,
+            async (process, token) =>
+            {
+                await process.StandardInput.WriteLineAsync("from-stdin".AsMemory(), token);
+                process.StandardInput.Close();
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, ShellChild.Line("from-stdin")), result);
+    }
+
+    [Fact]
+    public async Task RunAsync_ALotOfStandardOutput_DoesNotStallTheChild()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+
+        var result = await ProcessRunner.RunAsync(
+            ShellChild.FloodStandardOutput(lines: 600, text: "stdout-filler-line-stdout-filler-line"),
+            StartFailed,
             stdinWriter: null,
-            CancellationToken.None);
+            timeout.Token);
 
-        Assert.Equal(7, exitCode);
-        Assert.Contains("runner-error", stderr);
+        Assert.Equal((0, ""), result);
     }
 
     [Fact]
     public async Task RunAsync_Cancellation_KillsProcessAndThrows()
     {
-        ProcessStartInfo startInfo = CreateShellStartInfo(errorText: null, exitCode: 0, keepRunning: true);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        using var cancellation = new CancellationTokenSource();
         int processId = 0;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ProcessRunner.RunAsync(
-                startInfo,
-                () => new InvalidOperationException("start failed"),
+                ShellChild.Hang(),
+                StartFailed,
                 (process, _) =>
                 {
                     processId = process.Id;
+                    cancellation.Cancel();
                     return Task.CompletedTask;
                 },
                 cancellation.Token));
 
-        Assert.NotEqual(0, processId);
+        Assert.True(await WaitUntilGoneAsync(processId));
+    }
+
+    [Fact]
+    public async Task RunAsync_AStdinWriterThatIsCancelled_KillsProcessAndRethrows()
+    {
+        int processId = 0;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => ProcessRunner.RunAsync(
+                ShellChild.Hang(),
+                StartFailed,
+                (process, _) =>
+                {
+                    processId = process.Id;
+                    throw new OperationCanceledException();
+                },
+                TestContext.Current.CancellationToken));
+
         Assert.True(await WaitUntilGoneAsync(processId));
     }
 
@@ -57,40 +111,9 @@ public class ProcessRunnerTests
                 return true;
             }
 
-            await Task.Delay(50, TestContext.Current.CancellationToken);
+            await Task.Delay(10, TestContext.Current.CancellationToken);
         }
 
         return false;
-    }
-
-    private static ProcessStartInfo CreateShellStartInfo(string? errorText, int exitCode, bool keepRunning)
-    {
-        var startInfo = new ProcessStartInfo
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-
-        if (OperatingSystem.IsWindows())
-        {
-            startInfo.FileName = "pwsh";
-            startInfo.ArgumentList.Add("-NoProfile");
-            startInfo.ArgumentList.Add("-Command");
-            startInfo.ArgumentList.Add(keepRunning
-                ? "Start-Sleep -Seconds 30"
-                : $"[Console]::Error.Write('{errorText}'); exit {exitCode}");
-        }
-        else
-        {
-            startInfo.FileName = "/bin/sh";
-            startInfo.ArgumentList.Add("-c");
-            startInfo.ArgumentList.Add(keepRunning
-                ? "sleep 30"
-                : $"printf '%s' '{errorText}' >&2; exit {exitCode}");
-        }
-
-        return startInfo;
     }
 }

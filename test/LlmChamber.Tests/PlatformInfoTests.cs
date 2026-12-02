@@ -47,6 +47,38 @@ public class PlatformInfoTests
             PlatformInfo.GetDownloadFileName(OsPlatform.MacOS, CpuArchitecture.Arm64, RuntimeVariant.Full));
     }
 
+    [Theory]
+    [InlineData("Windows", "X64", "Full", "ollama-windows-amd64")]
+    [InlineData("Windows", "Arm64", "Full", "ollama-windows-arm64")]
+    [InlineData("Windows", "X64", "Rocm", "ollama-windows-amd64-rocm")]
+    [InlineData("Linux", "X64", "Full", "ollama-linux-amd64")]
+    [InlineData("Linux", "Arm64", "Rocm", "ollama-linux-arm64-rocm")]
+    [InlineData("MacOS", "Arm64", "Full", "ollama-darwin")]
+    public void GetOllamaBinaryInfo_ReturnsTheBinaryName(
+        string os, string arch, string variant, string expectedName)
+    {
+        Assert.Equal(expectedName, PlatformInfo.GetOllamaBinaryInfo(
+            Enum.Parse<OsPlatform>(os), Enum.Parse<CpuArchitecture>(arch), Enum.Parse<RuntimeVariant>(variant)).FileName);
+    }
+
+    [Theory]
+    [InlineData("Windows", ".zip")]
+    [InlineData("Linux", ".tar.zst")]
+    [InlineData("MacOS", ".tgz")]
+    public void GetOllamaBinaryInfo_ReturnsTheArchiveExtension(string os, string expectedExtension)
+    {
+        Assert.Equal(
+            expectedExtension,
+            PlatformInfo.GetOllamaBinaryInfo(Enum.Parse<OsPlatform>(os), CpuArchitecture.Arm64, RuntimeVariant.Full).Extension);
+    }
+
+    [Fact]
+    public void GetOllamaBinaryInfo_WithAnUnsupportedOs_Throws()
+    {
+        Assert.Throws<UnsupportedPlatformException>(
+            () => PlatformInfo.GetOllamaBinaryInfo((OsPlatform)999, CpuArchitecture.X64, RuntimeVariant.Full));
+    }
+
     [Fact]
     public void GetOllamaExecutableName_Windows()
     {

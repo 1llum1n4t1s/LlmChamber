@@ -42,40 +42,7 @@ internal sealed class FFmpegFrameExtractor
             string formatExt = options.FrameFormat == VideoFrameFormat.Png ? "png" : "jpg";
             string outputPattern = Path.Combine(framesDir, $"frame-%05d.{formatExt}");
 
-            // FFmpeg 引数構築
-            // -vf fps=1/interval : 指定秒ごとに1フレーム
-            // -frames:v N        : 最大N枚（MaxFrames>0 のとき）
-            // -vf scale=W:-2     : 最大幅指定
-            // -q:v               : JPEG品質
-            var args = new List<string>
-            {
-                "-y", // 上書き許可
-                "-i", videoFilePath,
-            };
-
-            // フィルタチェイン: fps + scale を 1 つの -vf で渡す
-            var filterChain = new List<string>();
-            filterChain.Add($"fps=1/{options.FrameIntervalSeconds.ToString("0.###", CultureInfo.InvariantCulture)}");
-            if (options.MaxFrameWidth > 0)
-            {
-                filterChain.Add($"scale={options.MaxFrameWidth}:-2");
-            }
-            args.Add("-vf");
-            args.Add(string.Join(",", filterChain));
-
-            if (options.MaxFrames > 0)
-            {
-                args.Add("-frames:v");
-                args.Add(options.MaxFrames.ToString(CultureInfo.InvariantCulture));
-            }
-
-            if (options.FrameFormat == VideoFrameFormat.Jpeg)
-            {
-                args.Add("-q:v");
-                args.Add(options.JpegQuality.ToString(CultureInfo.InvariantCulture));
-            }
-
-            args.Add(outputPattern);
+            var args = BuildArguments(videoFilePath, outputPattern, options);
 
             await RunFFmpegAsync(args, cancellationToken);
 
@@ -99,6 +66,46 @@ internal sealed class FFmpegFrameExtractor
             // 一時ディレクトリをクリーンアップ
             try { Directory.Delete(framesDir, recursive: true); } catch { /* ignore */ }
         }
+    }
+
+    /// <summary>ffmpeg に渡す引数を組み立てる。</summary>
+    internal static List<string> BuildArguments(string videoFilePath, string outputPattern, VideoAnalysisOptions options)
+    {
+        // FFmpeg 引数構築
+        // -vf fps=1/interval : 指定秒ごとに1フレーム
+        // -frames:v N        : 最大N枚（MaxFrames>0 のとき）
+        // -vf scale=W:-2     : 最大幅指定
+        // -q:v               : JPEG品質
+        var args = new List<string>
+        {
+            "-y", // 上書き許可
+            "-i", videoFilePath,
+        };
+
+        // フィルタチェイン: fps + scale を 1 つの -vf で渡す
+        var filterChain = new List<string>();
+        filterChain.Add($"fps=1/{options.FrameIntervalSeconds.ToString("0.###", CultureInfo.InvariantCulture)}");
+        if (options.MaxFrameWidth > 0)
+        {
+            filterChain.Add($"scale={options.MaxFrameWidth}:-2");
+        }
+        args.Add("-vf");
+        args.Add(string.Join(",", filterChain));
+
+        if (options.MaxFrames > 0)
+        {
+            args.Add("-frames:v");
+            args.Add(options.MaxFrames.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (options.FrameFormat == VideoFrameFormat.Jpeg)
+        {
+            args.Add("-q:v");
+            args.Add(options.JpegQuality.ToString(CultureInfo.InvariantCulture));
+        }
+
+        args.Add(outputPattern);
+        return args;
     }
 
     private async Task RunFFmpegAsync(IReadOnlyList<string> args, CancellationToken cancellationToken)

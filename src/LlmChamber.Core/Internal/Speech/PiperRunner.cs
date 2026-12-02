@@ -48,6 +48,22 @@ internal sealed class PiperRunner
         }
     }
 
+    /// <summary>piper に渡す引数を組み立てる。</summary>
+    internal static List<string> BuildArguments(string voiceModelPath, string outputWavPath, SpeakOptions options)
+    {
+        // length_scale = 1.0 / SpeakingRate （早口にしたいなら length_scale を小さく）
+        float lengthScale = options.SpeakingRate > 0 ? 1.0f / options.SpeakingRate : 1.0f;
+
+        return new List<string>
+        {
+            "--model", voiceModelPath,
+            "--output_file", outputWavPath,
+            "--length_scale", lengthScale.ToString("0.###", CultureInfo.InvariantCulture),
+            "--noise_scale", options.NoiseScale.ToString("0.###", CultureInfo.InvariantCulture),
+            "--quiet",
+        };
+    }
+
     /// <summary>テキストを音声合成して WAV ファイルに書き出す。</summary>
     public async Task SpeakToFileAsync(
         string text,
@@ -58,17 +74,7 @@ internal sealed class PiperRunner
     {
         options ??= new SpeakOptions();
 
-        // length_scale = 1.0 / SpeakingRate （早口にしたいなら length_scale を小さく）
-        float lengthScale = options.SpeakingRate > 0 ? 1.0f / options.SpeakingRate : 1.0f;
-
-        var args = new List<string>
-        {
-            "--model", voiceModelPath,
-            "--output_file", outputWavPath,
-            "--length_scale", lengthScale.ToString("0.###", CultureInfo.InvariantCulture),
-            "--noise_scale", options.NoiseScale.ToString("0.###", CultureInfo.InvariantCulture),
-            "--quiet",
-        };
+        var args = BuildArguments(voiceModelPath, outputWavPath, options);
 
         var psi = new ProcessStartInfo
         {

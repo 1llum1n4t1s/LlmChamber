@@ -37,25 +37,7 @@ internal sealed class WhisperRunner
         string outputBase = Path.Combine(Path.GetTempPath(), $"whisper-{Guid.NewGuid():N}");
         string jsonOutputPath = outputBase + ".json";
 
-        var args = new List<string>
-        {
-            "-m", _modelPath,
-            "-f", audioFilePath,
-            "-t", options.Threads.ToString(CultureInfo.InvariantCulture),
-            "-oj", // JSON 出力
-            "-of", outputBase,
-            "--no-prints", // verbose ログを抑制
-        };
-
-        bool hasExplicitLanguage = !string.IsNullOrWhiteSpace(options.Language) &&
-            !options.Language.Equals("auto", StringComparison.OrdinalIgnoreCase);
-        args.Add("-l");
-        args.Add(hasExplicitLanguage ? options.Language! : "auto");
-
-        if (options.TranslateToEnglish)
-        {
-            args.Add("-tr");
-        }
+        var args = BuildArguments(_modelPath, audioFilePath, outputBase, options);
 
         var psi = new ProcessStartInfo
         {
@@ -101,6 +83,33 @@ internal sealed class WhisperRunner
                 try { File.Delete(jsonOutputPath); } catch { /* ignore */ }
             }
         }
+    }
+
+    /// <summary>whisper-cli に渡す引数を組み立てる。</summary>
+    internal static List<string> BuildArguments(
+        string modelPath, string audioFilePath, string outputBase, TranscribeOptions options)
+    {
+        var args = new List<string>
+        {
+            "-m", modelPath,
+            "-f", audioFilePath,
+            "-t", options.Threads.ToString(CultureInfo.InvariantCulture),
+            "-oj", // JSON 出力
+            "-of", outputBase,
+            "--no-prints", // verbose ログを抑制
+        };
+
+        bool hasExplicitLanguage = !string.IsNullOrWhiteSpace(options.Language) &&
+            !options.Language.Equals("auto", StringComparison.OrdinalIgnoreCase);
+        args.Add("-l");
+        args.Add(hasExplicitLanguage ? options.Language! : "auto");
+
+        if (options.TranslateToEnglish)
+        {
+            args.Add("-tr");
+        }
+
+        return args;
     }
 
     /// <summary>

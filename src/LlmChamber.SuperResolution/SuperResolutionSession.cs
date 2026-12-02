@@ -16,14 +16,16 @@ public sealed class SuperResolutionSession : IDisposable
     private volatile bool _disposed;
 
     /// <summary>設定を固定してセッションを作成する。</summary>
-    public SuperResolutionSession(SuperResolutionOptions options)
+    public SuperResolutionSession(SuperResolutionOptions options) : this(options, null) { }
+
+    internal SuperResolutionSession(SuperResolutionOptions options, ModelInfo? model)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (string.IsNullOrWhiteSpace(options.CacheDirectory)) throw new ArgumentException("キャッシュディレクトリを指定してください。", nameof(options));
         if (options.TileSize <= 0 || options.TilePadding < 0 || (long)options.TileSize + 2L * options.TilePadding > 1024) throw new ArgumentOutOfRangeException(nameof(options), "タイルの寸法が範囲外です。");
         if (options.MaximumOutputPixels <= 0) throw new ArgumentOutOfRangeException(nameof(options));
         _directory = Path.GetFullPath(options.CacheDirectory);
-        _model = ModelInfo.Get(options.Model);
+        _model = model ?? ModelInfo.Get(options.Model);
         _tileSize = options.TileSize;
         _padding = options.TilePadding;
         _maximumPixels = options.MaximumOutputPixels;
