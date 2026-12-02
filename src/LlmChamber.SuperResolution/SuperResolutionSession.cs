@@ -110,43 +110,43 @@ public sealed class SuperResolutionSession : IDisposable
         using var runOptions = new RunOptions();
         using var registration = token.Register(() => runOptions.Terminate = true);
         for (int ty = 0; ty < height; ty += _tileSize)
-        for (int tx = 0; tx < width; tx += _tileSize)
-        {
-            token.ThrowIfCancellationRequested();
-            int tileWidth = Math.Min(_tileSize, width - tx), tileHeight = Math.Min(_tileSize, height - ty);
-            int modelWidth = Align16(tileWidth + _padding * 2), modelHeight = Align16(tileHeight + _padding * 2);
-            var tensor = new DenseTensor<float>(new[] { 1, 3, modelHeight, modelWidth });
-            var pixels = rgba.Span;
-            for (int y = 0; y < modelHeight; y++)
+            for (int tx = 0; tx < width; tx += _tileSize)
             {
                 token.ThrowIfCancellationRequested();
-                for (int x = 0; x < modelWidth; x++)
-                {
-                    int sx = Reflect(tx + x - _padding, width), sy = Reflect(ty + y - _padding, height);
-                    int source = (sy * width + sx) * 4;
-                    for (int c = 0; c < 3; c++) tensor[0, c, y, x] = pixels[source + c] / 255f;
-                }
-            }
-            try
-            {
-                using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) }, new[] { outputName }, runOptions);
-                var result = results.Single().AsTensor<float>();
-                if (result.Dimensions.Length != 4 || result.Dimensions[0] != 1 || result.Dimensions[1] != 3 || result.Dimensions[2] != modelHeight * 4 || result.Dimensions[3] != modelWidth * 4) throw new InvalidDataException("モデル出力の寸法が不正です。");
-                for (int y = 0; y < tileHeight * 4; y++)
+                int tileWidth = Math.Min(_tileSize, width - tx), tileHeight = Math.Min(_tileSize, height - ty);
+                int modelWidth = Align16(tileWidth + _padding * 2), modelHeight = Align16(tileHeight + _padding * 2);
+                var tensor = new DenseTensor<float>(new[] { 1, 3, modelHeight, modelWidth });
+                var pixels = rgba.Span;
+                for (int y = 0; y < modelHeight; y++)
                 {
                     token.ThrowIfCancellationRequested();
-                    for (int x = 0; x < tileWidth * 4; x++)
+                    for (int x = 0; x < modelWidth; x++)
                     {
-                        int ox = tx * 4 + x, oy = ty * 4 + y;
-                        int target = (oy * outputWidth + ox) * 4;
-                        for (int c = 0; c < 3; c++) output[target + c] = (byte)Math.Clamp((int)MathF.Round(result[0, c, y + _padding * 4, x + _padding * 4] * 255f), 0, 255);
-                        output[target + 3] = Alpha(pixels, width, height, ox, oy);
+                        int sx = Reflect(tx + x - _padding, width), sy = Reflect(ty + y - _padding, height);
+                        int source = (sy * width + sx) * 4;
+                        for (int c = 0; c < 3; c++) tensor[0, c, y, x] = pixels[source + c] / 255f;
                     }
                 }
+                try
+                {
+                    using var results = session.Run(new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) }, new[] { outputName }, runOptions);
+                    var result = results.Single().AsTensor<float>();
+                    if (result.Dimensions.Length != 4 || result.Dimensions[0] != 1 || result.Dimensions[1] != 3 || result.Dimensions[2] != modelHeight * 4 || result.Dimensions[3] != modelWidth * 4) throw new InvalidDataException("モデル出力の寸法が不正です。");
+                    for (int y = 0; y < tileHeight * 4; y++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        for (int x = 0; x < tileWidth * 4; x++)
+                        {
+                            int ox = tx * 4 + x, oy = ty * 4 + y;
+                            int target = (oy * outputWidth + ox) * 4;
+                            for (int c = 0; c < 3; c++) output[target + c] = (byte)Math.Clamp((int)MathF.Round(result[0, c, y + _padding * 4, x + _padding * 4] * 255f), 0, 255);
+                            output[target + 3] = Alpha(pixels, width, height, ox, oy);
+                        }
+                    }
+                }
+                catch (OnnxRuntimeException) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
+                progress?.Report(new(SuperResolutionStage.Upscaling, 1, ++completed, total));
             }
-            catch (OnnxRuntimeException) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
-            progress?.Report(new(SuperResolutionStage.Upscaling, 1, ++completed, total));
-        }
         token.ThrowIfCancellationRequested();
         return new(outputWidth, height * 4, output);
     }
