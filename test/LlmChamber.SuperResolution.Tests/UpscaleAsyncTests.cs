@@ -240,14 +240,6 @@ public sealed class UpscaleAsyncTests
         }
 
         [Fact]
-        public async Task ANegativeHeightIsToday_ReportedAsTheWidth()
-        {
-            var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Upscale(4, 1, -1));
-
-            Assert.Equal("width", error.ParamName);
-        }
-
-        [Fact(Skip = "bug: a non-positive height should be reported with the parameter name 'height'")]
         public async Task ANegativeHeightShouldNameTheHeight()
         {
             var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Upscale(4, 1, -1));

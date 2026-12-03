@@ -385,18 +385,7 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
             () => manager.StartAsync(Path.Combine(_dir, "missing-ollama"), TestContext.Current.CancellationToken));
     }
 
-    /// <summary>現在の挙動の固定: 起動に失敗した Process が残り、IsRunning が例外になる。</summary>
     [Fact]
-    public async Task StartAsync_WhenTheBinaryCannotBeStarted_IsRunningThrows_CurrentBehavior()
-    {
-        OllamaProcessManager manager = NewManager();
-        await Assert.ThrowsAnyAsync<Win32Exception>(
-            () => manager.StartAsync(Path.Combine(_dir, "missing-ollama"), TestContext.Current.CancellationToken));
-
-        Assert.Throws<InvalidOperationException>(() => manager.IsRunning);
-    }
-
-    [Fact(Skip = "bug: Process.Start が例外を投げると未起動の Process が _process に残り、IsRunning が InvalidOperationException を投げる。起動失敗後は false であるべき。")]
     public async Task StartAsync_WhenTheBinaryCannotBeStarted_IsNotRunning()
     {
         OllamaProcessManager manager = NewManager();
@@ -406,20 +395,7 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
         Assert.False(manager.IsRunning);
     }
 
-    /// <summary>現在の挙動の固定: 起動に失敗した後は、正しい実行ファイルでも StartAsync が InvalidOperationException になる。</summary>
     [Fact]
-    public async Task StartAsync_AfterTheBinaryCouldNotBeStarted_CannotStartAgain_CurrentBehavior()
-    {
-        OllamaProcessManager manager = NewManager();
-        await Assert.ThrowsAnyAsync<Win32Exception>(
-            () => manager.StartAsync(Path.Combine(_dir, "missing-ollama"), TestContext.Current.CancellationToken));
-        ServeHealthy(manager);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => manager.StartAsync(FakeOllama.Serving(_dir), TestContext.Current.CancellationToken));
-    }
-
-    [Fact(Skip = "bug: 起動失敗後に残った Process のため、次の StartAsync が InvalidOperationException になる。再試行できるべき。")]
     public async Task StartAsync_AfterTheBinaryCouldNotBeStarted_CanStartAgain()
     {
         OllamaProcessManager manager = NewManager();

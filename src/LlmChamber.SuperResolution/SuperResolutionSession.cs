@@ -56,7 +56,8 @@ public sealed class SuperResolutionSession : IDisposable
     public async Task<SuperResolutionImage> UpscaleAsync(ReadOnlyMemory<byte> rgba32, int width, int height, IProgress<SuperResolutionProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+        if (width <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+        if (height <= 0) throw new ArgumentOutOfRangeException(nameof(height));
         long inputPixels = (long)width * height;
         if (inputPixels > int.MaxValue / 4 || width > int.MaxValue / 4 || height > int.MaxValue / 4) throw new ArgumentException("画像サイズが範囲外です。", nameof(rgba32));
         long inputBytes = inputPixels * 4;

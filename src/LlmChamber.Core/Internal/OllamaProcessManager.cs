@@ -79,7 +79,19 @@ internal sealed class OllamaProcessManager : IAsyncDisposable, IDisposable
                 }
             };
 
-            if (!_process.Start())
+            bool started;
+            try
+            {
+                started = _process.Start();
+            }
+            catch
+            {
+                _process.Dispose();
+                _process = null;
+                throw;
+            }
+
+            if (!started)
             {
                 _process.Dispose();
                 _process = null;
