@@ -2,12 +2,12 @@ using System.Net.Http;
 using System.Runtime.CompilerServices;
 using LlmChamber.Internal.Media;
 using LlmChamber.Internal.Speech;
-using Microsoft.Extensions.Options;
 using LlmChamber.Speech;
+using Microsoft.Extensions.Options;
 using ISpeechSession = LlmChamber.Speech.ISpeechSession;
-using SpeechSession = LlmChamber.Internal.Speech.SpeechSession;
-using MediaOptions = LlmChamber.Media.MediaOptions;
 using IVideoSession = LlmChamber.Media.IVideoSession;
+using MediaOptions = LlmChamber.Media.MediaOptions;
+using SpeechSession = LlmChamber.Internal.Speech.SpeechSession;
 using VideoSession = LlmChamber.Internal.Media.VideoSession;
 
 namespace LlmChamber.Internal;

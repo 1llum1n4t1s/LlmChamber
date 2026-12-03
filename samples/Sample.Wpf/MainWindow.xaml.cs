@@ -1,6 +1,6 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.ComponentModel;
 using LlmChamber;
 
 namespace Sample.Wpf;
