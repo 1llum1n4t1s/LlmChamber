@@ -3,9 +3,13 @@
     <TargetFramework>net11.0-windows10.0.17763.0</TargetFramework>
     <PackageId>LlmChamber.SuperResolution</PackageId>
     <Description>Windows 向けの画像超解像モジュール。</Description>
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
+    <PackageTags>super-resolution;onnx;directml;real-esrgan;image</PackageTags>
     <RootNamespace>LlmChamber.SuperResolution</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="NOTICE.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
   </ItemGroup>

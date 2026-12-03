@@ -25,7 +25,7 @@ dotnet run --project test/LlmChamber.Tests/LlmChamber.Tests.csproj -- -class Llm
 dotnet run --project test/LlmChamber.SuperResolution.Tests/LlmChamber.SuperResolution.Tests.csproj
 ```
 
-CI と同じ範囲を確認するときは `.github/LlmChamber.ci.slnf` を使う（公開 4 パッケージ・SuperResolution・2 つのテスト）。
+CI と同じ範囲を確認するときは `.github/LlmChamber.ci.slnf` を使う（公開 5 パッケージ・2 つのテスト）。
 
 ```powershell
 dotnet restore .github/LlmChamber.ci.slnf

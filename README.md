@@ -90,7 +90,13 @@ LlmChamberFactory.Create(o =>
 
 ## 画像の超解像（Windows任意モジュール）
 
-`src/LlmChamber.SuperResolution/` はNuGet未公開のため、csprojをProjectReferenceして使います。実行アプリには `Microsoft.AI.DirectML` 1.15.4のPackageReferenceと、x64またはARM64のPlatformTargetが必要です。
+NuGetの `LlmChamber.SuperResolution` を導入して使います（Windows専用、`net11.0-windows10.0.17763.0` 以上）。
+
+```powershell
+dotnet add package LlmChamber.SuperResolution
+```
+
+実行アプリには `Microsoft.AI.DirectML` 1.15.4のPackageReferenceと、x64またはARM64のPlatformTargetが必要です。
 
 ```csharp
 using var session = new SuperResolutionSession(new SuperResolutionOptions
@@ -101,7 +107,7 @@ using var session = new SuperResolutionSession(new SuperResolutionOptions
 var result = await session.UpscaleAsync(rgba32, width, height, progress: null, cancellationToken: ct);
 ```
 
-入力はRGBA32、出力は縦横4倍です。DirectMLを優先し、GPU初期化に失敗するとCPUで再初期化します（`PreferGpu=false` でCPU指定）。モデルは初回に取得してSHA-256を検証し、`EnsureModelAsync` で事前取得できます。出力上限は `MaximumOutputPixels`（既定64Mi画素）。モデルの配布元は[NOTICE](src/LlmChamber.SuperResolution/NOTICE.md)を参照してください。
+入力はRGBA32、出力は縦横4倍です。DirectMLを優先し、GPU初期化に失敗するとCPUで再初期化します（`PreferGpu=false` でCPU指定）。モデルは初回に取得してSHA-256を検証し、`EnsureModelAsync` で事前取得できます。出力上限は `MaximumOutputPixels`（既定64Mi画素）。モデルの配布元は[NOTICE](https://github.com/1llum1n4t1s/LlmChamber/blob/main/src/LlmChamber.SuperResolution/NOTICE.md)（パッケージにも同梱）を参照してください。
 
 ## エラー処理
 

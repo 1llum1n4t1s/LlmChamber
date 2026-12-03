@@ -123,6 +123,7 @@ jobs:
           dotnet build src/LlmChamber.Wpf/LlmChamber.Wpf.csproj -c Release
           dotnet build src/LlmChamber.Avalonia/LlmChamber.Avalonia.csproj -c Release
           dotnet build src/LlmChamber.WinForms/LlmChamber.WinForms.csproj -c Release
+          dotnet build src/LlmChamber.SuperResolution/LlmChamber.SuperResolution.csproj -c Release
 
       - name: Pack LlmChamber
         run: dotnet pack src/LlmChamber/LlmChamber.csproj -c Release --no-build -o artifacts
@@ -135,6 +136,9 @@ jobs:
 
       - name: Pack LlmChamber.WinForms
         run: dotnet pack src/LlmChamber.WinForms/LlmChamber.WinForms.csproj -c Release --no-build -o artifacts
+
+      - name: Pack LlmChamber.SuperResolution
+        run: dotnet pack src/LlmChamber.SuperResolution/LlmChamber.SuperResolution.csproj -c Release --no-build -o artifacts
 
       - name: Verify release packages
         shell: pwsh
@@ -174,7 +178,8 @@ jobs:
             'LlmChamber',
             'LlmChamber.Wpf',
             'LlmChamber.Avalonia',
-            'LlmChamber.WinForms'
+            'LlmChamber.WinForms',
+            'LlmChamber.SuperResolution'
           )
           $packages = foreach ($packageId in $packageIds) {
             $pattern = '^' + [regex]::Escape($packageId) + '\.\d.*\.nupkg$'

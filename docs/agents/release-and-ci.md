@@ -4,13 +4,13 @@ AGENTS.md から参照する詳細手順。NuGet 公開、パッケージ検証�
 
 ## パッケージ生成と検証
 
-- 4 公開プロジェクト（`LlmChamber`、`.Wpf`、`.Avalonia`、`.WinForms`）を Release でビルドし、それぞれ `--no-build` で pack する。手元の確認は次のとおり。
+- 5 公開プロジェクト（`LlmChamber`、`.Wpf`、`.Avalonia`、`.WinForms`、`.SuperResolution`）を Release でビルドし、それぞれ `--no-build` で pack する。手元の確認は次のとおり。
 
 ```powershell
 dotnet pack LlmChamber.slnx -c Release -o artifacts
 ```
 
-- 生成後はリポジトリルートから `./.github/scripts/Verify-Packages.ps1` を実行する。4 パッケージの ID・版・TFM の DLL（Wpf / WinForms は `net11.0-windows7.0`、他は `net11.0`）・README・アイコンを検証する。出力先を変えたら `-PackageDirectory <出力先>` を指定する（既定は `artifacts`）。
+- 生成後はリポジトリルートから `./.github/scripts/Verify-Packages.ps1` を実行する。5 パッケージの ID・版・TFM の DLL（Wpf / WinForms は `net11.0-windows7.0`、SuperResolution は `net11.0-windows10.0.17763`、他は `net11.0`）・README・アイコンを検証する。SuperResolution は NOTICE.md も必須。出力先を変えたら `-PackageDirectory <出力先>` を指定する（既定は `artifacts`）。
 - 版は `Directory.Build.props` の `<Version>` が正本。
 
 ## NuGet 公開

@@ -5,7 +5,7 @@
 ## 実装の配置と制約
 
 - 共通 API と内部実装は `src/LlmChamber.Core/` に置き、各公開パッケージには UI 固有コードを置く。Core のソース取り込み方式を維持し、`bin` / `obj` を取り込まない。Core 自体は NuGet に公開しない。
-- 画像超解像は Windows 専用の任意モジュール `src/LlmChamber.SuperResolution/` に置く。Core や 4 公開パッケージに推論ランタイム依存を追加しない。`IsPackable=false` とし、利用側から ProjectReference する。検証は `test/LlmChamber.SuperResolution.Tests/`。
+- 画像超解像は Windows 専用の任意モジュール `src/LlmChamber.SuperResolution/` に置く。Core や他の 4 公開パッケージに推論ランタイム依存を追加しない。`LlmChamber.SuperResolution` として NuGet で公開する 5 つ目のパッケージで、LlmChamber 他プロジェクトへの参照は持たない。検証は `test/LlmChamber.SuperResolution.Tests/`。
 - 共通コードは全公開パッケージでコンパイルされる。Core 単体の成功だけで検証を終えず、WPF・WinForms・Avalonia への影響を確認する。Core で必要な `System.IO` などは明示的に using する。
 - `Directory.Build.props` の C# 12、nullable、警告をエラーとする設定に従う。公開 API の XML ドキュメントを保つ。
 - 共通依存を変更するときは Core とソースを取り込む各 `.csproj` の参照も照合する。ライブラリ内部から独自にログを出力せず、失敗は例外として呼び出し元へ伝播する。

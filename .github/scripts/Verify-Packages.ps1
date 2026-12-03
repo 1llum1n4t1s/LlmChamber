@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $version = [string]$props.Project.PropertyGroup.Version
 # CI（GITHUB_ACTIONS=true）では、タグであることと v<版> との一致を無条件に要求する。ローカル実行では検査しない。
 if ($env:GITHUB_ACTIONS -eq 'true' -and ($env:GITHUB_REF_TYPE -ne 'tag' -or $env:GITHUB_REF_NAME -cne "v$version")) { throw 'Release tag/version mismatch' }
-$ids = @('LlmChamber', 'LlmChamber.Wpf', 'LlmChamber.Avalonia', 'LlmChamber.WinForms')
+$ids = @('LlmChamber', 'LlmChamber.Wpf', 'LlmChamber.Avalonia', 'LlmChamber.WinForms', 'LlmChamber.SuperResolution')
 $files = @(Get-ChildItem -LiteralPath $PackageDirectory -Filter '*.nupkg' -File)
 if ($files.Count -ne $ids.Count) { throw 'Unexpected package count' }
 foreach ($id in $ids) {
@@ -17,11 +17,12 @@ foreach ($id in $ids) {
         $reader = [IO.StreamReader]::new($spec[0].Open())
         try { [xml]$xml = $reader.ReadToEnd() } finally { $reader.Dispose() }
         if ($xml.package.metadata.id -ne $id -or $xml.package.metadata.version -ne $version) { throw 'Package identity mismatch' }
-        $tfms = if ($id -in @('LlmChamber.Wpf','LlmChamber.WinForms')) { @('net11.0-windows7.0') } else { @('net11.0') }
+        $tfms = if ($id -in @('LlmChamber.Wpf','LlmChamber.WinForms')) { @('net11.0-windows7.0') } elseif ($id -eq 'LlmChamber.SuperResolution') { @('net11.0-windows10.0.17763') } else { @('net11.0') }
         foreach ($tfm in $tfms) {
             if (-not $zip.GetEntry("lib/$tfm/$id.dll")) { throw "Missing $id/$tfm assembly" }
         }
-        foreach ($required in @('README.md','icon.png')) { if (-not $zip.GetEntry($required)) { throw "Missing $required" } }
+        $requiredFiles = if ($id -eq 'LlmChamber.SuperResolution') { @('README.md','icon.png','NOTICE.md') } else { @('README.md','icon.png') }
+        foreach ($required in $requiredFiles) { if (-not $zip.GetEntry($required)) { throw "Missing $required" } }
         $records = foreach ($entry in ($zip.Entries | Where-Object { $_.FullName -ne '.signature.p7s' } | Sort-Object FullName -CaseSensitive)) {
             $stream = $entry.Open()
             try { $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
