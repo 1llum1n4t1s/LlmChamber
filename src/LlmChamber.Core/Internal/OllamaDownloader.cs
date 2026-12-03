@@ -1,8 +1,8 @@
+using System.Diagnostics;
+using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
-using System.Formats.Tar;
 using System.Net.Http;
-using System.Diagnostics;
 
 namespace LlmChamber.Internal;
 
@@ -12,7 +12,7 @@ namespace LlmChamber.Internal;
 /// </summary>
 internal sealed class OllamaDownloader
 {
-    internal const string DefaultOllamaVersion = "0.40.13";
+    internal const string DefaultOllamaVersion = "0.40.19";
     private const string GithubReleaseUrlTemplate = "https://github.com/ollama/ollama/releases/download/v{0}/{1}";
 
     private readonly HttpClient _httpClient;
