@@ -4,6 +4,10 @@ Git のバージョン記録・コミット差分と既存の変更履歴をも�
 
 ## 未リリース
 
+## [1.0.12] — 2026-12-03
+
+- 画像超解像モジュールを `LlmChamber.SuperResolution` として NuGet で公開開始（Windows専用。ProjectReference なしで PackageReference から利用できます。モデルの出典を示す NOTICE.md も同梱）。
+
 ## [1.0.11] — 2026-12-03
 
 - 既定で取得する Ollama を 0.40.13 から 0.40.19 に更新。
