@@ -110,8 +110,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $installRoot = Join-Path $env:RUNNER_TEMP 'release-dotnet'
           $installer = Join-Path $env:RUNNER_TEMP 'dotnet-install.ps1'
-          Invoke-WebRequest 'https://raw.githubusercontent.com/actions/setup-dotnet/a98b56852c35b8e3190ac28c8c2271da59106c68/externals/install-dotnet.ps1' -OutFile $installer
-          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne 'B224982626C6DDF7CE915D7D560B7060D3C42754EB621F8CC53B8C775C0CC6B5') { throw 'Pinned .NET installer SHA-256 mismatch.' }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/actions/setup-dotnet/0f4a354dd5547a28c70b7853dbd95d5b67886e73/externals/install-dotnet.ps1' -OutFile $installer
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '718A265CA5AE2ACEE0FC1E8B5146E32A8D535F8D666E3F7C875D9606C3753987') { throw 'Pinned .NET installer SHA-256 mismatch.' }
           & $installer -Channel 11.0 -InstallDir $installRoot -NoPath
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "DOTNET_ROOT=$installRoot" >> $env:GITHUB_ENV
