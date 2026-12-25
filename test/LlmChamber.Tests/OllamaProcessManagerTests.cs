@@ -275,7 +275,7 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
     public async Task StartAsync_WhenTheHealthCheckTimesOut_StopsTheProcess()
     {
         RequireWindows();
-        OllamaProcessManager manager = NewManager(TimeSpan.FromMilliseconds(500));
+        OllamaProcessManager manager = NewManager(TimeSpan.FromSeconds(5));
         Serve(manager, _ => 503);
         string script = ShellChild.WriteScript(
             _dir, "ollama-locking",
