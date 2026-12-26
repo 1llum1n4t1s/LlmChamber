@@ -43,4 +43,5 @@ dotnet run --no-build --project test/LlmChamber.SuperResolution.Tests/LlmChamber
 
 - テストは xUnit v3 と NSubstitute。`test/LlmChamber.Tests/` は Core を ProjectReference し、`InternalsVisibleTo` で内部型を検証する。
 - 遅延初期化、HTTP 応答、ダウンロード先選択は、既存のハンドラーや fixture に沿って検証する。
+- 実行ファイルを起動するテストで一時ディレクトリを削除するときは、`IOException` に加えて `UnauthorizedAccessException` も再試行の対象にする。終了処理中の実行ファイルは削除がアクセス拒否になることがあり、後片付けでテストが失敗するため。
 - 実バイナリやネットワークを必要とするテストは `test/LlmChamber.IntegrationTests/` に置き、`[Trait("Category", "Integration")]` で区別する。現状このプロジェクトにはテスト実装がないため、実行成功を実接続の検証と扱わない。
