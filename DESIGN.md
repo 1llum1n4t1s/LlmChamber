@@ -2,14 +2,14 @@
 
 ## 目的と構成
 
-LlmChamber は .NET アプリからローカル LLM を利用するライブラリ。Ollama の取得、専用プロセスの起動、モデル pull、HTTP 推論を管理し、テキスト・画像・音声・動画を C# API で扱う。利用方法は [README.md](README.md)、作業規約は [AGENTS.md](AGENTS.md) を参照する。SDK は `global.json` の 11.0.100。
+LlmChamber は .NET アプリからローカル LLM を利用するライブラリ。Ollama の取得、専用プロセスの起動、モデル pull、HTTP 推論を管理し、テキスト・画像・音声・動画を C# API で扱う。利用方法は [README.md](README.md)、作業規約は [AGENTS.md](AGENTS.md) を参照する。SDK は `global.json` の 11.0.101。
 
 | 構成 | 責務と境界 |
 | --- | --- |
 | `src/LlmChamber.Core/` | 公開 API、Ollama 管理、Speech/Media の共通実装。`net11.0`、`IsPackable=false` |
 | `src/LlmChamber/` | ヘッドレス向け公開パッケージ（`net11.0`） |
 | `src/LlmChamber.Wpf/`、`src/LlmChamber.WinForms/` | Windows UI（`net11.0-windows`） |
-| `src/LlmChamber.Avalonia/` | Avalonia 12.2.1 のコントロール（`net11.0`） |
+| `src/LlmChamber.Avalonia/` | Avalonia 12.2.2 のコントロール（`net11.0`） |
 | `src/LlmChamber.SuperResolution/` | Windows 専用の任意モジュール。`LlmChamber.SuperResolution` として NuGet 公開 |
 | `samples/`、`test/` | 利用例、ユニット・統合テスト |
 
@@ -37,6 +37,7 @@ LlmChamber は .NET アプリからローカル LLM を利用するライブラ�
 
 ## 採用した設計判断
 
+- Windows の既定は CUDA を除いた軽量構成とし、初回取得の小ささを CUDA / ROCm の性能より優先する。
 - 外部 CLI（Whisper・Piper・FFmpeg）を使い、未使用機能のバイナリ取得を避ける。
 - 画像は Base64 で渡し、Vision 用の別ランタイムを持たない。
 - 超解像は公開パッケージへ推論依存を持ち込まないため分離する。

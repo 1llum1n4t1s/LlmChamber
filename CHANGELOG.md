@@ -4,6 +4,24 @@ Git のバージョン記録・コミット差分と既存の変更履歴をも�
 
 ## 未リリース
 
+- 既定で取得する Ollama を 0.40.19 から 0.40.26 に更新。
+- `LlmChamber.Avalonia` が参照する Avalonia を 12.2.1 から 12.2.2 に更新。
+- Windows の既定（`RuntimeVariant.Auto`）と `CpuOnly` で取得する Ollama 本体を、CUDA を除いた部分だけの取得に変更（x64 で約1.8GB → 約38MB）。対応する専用 GPU は Vulkan で使われる。**NVIDIA で CUDA を使う場合は `RuntimeVariant.Full`、AMD で ROCm を使う場合は `Rocm` の指定が必要。** 同じ版を取得済みの場合はそのまま使う。
+- `Rocm` の取得で不要な CUDA を含めないよう変更し（Windows x64）、Linux では `lib` の GPU ライブラリが配備されない問題を修正。Linux の `.tar.zst` の展開に外部の `tar` を不要にした。
+- ランタイムの更新時に旧版のライブラリが残る問題、使用中・途中失敗の配備が完了済みと扱われる問題、同時初期化で二重に取得する問題を修正。
+- Ollama への通信失敗・途中で切れた応答・30分の上限超過を `OllamaApiException`、実行ファイルの起動失敗を `ProcessStartException`、GPU 検出の失敗を `RuntimeInstallException` として通知するよう統一。途中で切れた応答を正常終了として扱わない。
+- 利用者が渡した `HttpClient` の時間切れをキャンセルとして扱わず、失敗として通知するよう修正。
+- ローカルの Ollama への通信がシステムのプロキシを経由する問題を修正。
+- 並行送信の失敗や `ClearHistory` と重なった応答で、チャット履歴が食い違う問題を修正。
+- 音声・動画・超解像のセッションを処理中に破棄したとき、実行中の処理を中断するよう修正。外部コマンドの失敗を各機能の例外で通知し、相対パスの基準がずれる問題を修正。
+- 音声合成（Piper）が、配布元の音声モデルの更新により既定の音声を含む多くの音声で異常終了する問題を修正（取得する音声モデルの版を固定）。**1.0.12 以前で取得した音声が失敗する場合は、`CacheDirectory/speech/voices`（`PiperVoicesDirectory` を指定している場合はそこ）の該当する `.onnx` と `.onnx.json` を削除すると取り直す。**
+- 空のテキストの音声合成を `ArgumentException` にし、出力先に書き込めないときに既存のファイルのまま成功扱いになる問題を修正。
+- 音声モデルの片方のファイルだけがキャッシュに残っている場合に、両方を取り直すよう修正。
+- Windows でアプリが強制終了したときに、Ollama が残る問題を修正（Linux・macOS の Ollama は対象外）。
+- 一時ファイルの削除に失敗しても、取得・配備の結果を失敗にしないよう修正。
+- 動画のフレーム間隔に無効な値を渡したとき `ArgumentOutOfRangeException` にし、小さい動画を拡大しないよう変更。
+- WinForms のチャットパネルを応答中に閉じたときの例外と、進捗パネルの色が戻らない問題を修正。
+
 ## [1.0.12] — 2026-12-03
 
 - 画像超解像モジュールを `LlmChamber.SuperResolution` として NuGet で公開開始（Windows専用。ProjectReference なしで PackageReference から利用できます。モデルの出典を示す NOTICE.md も同梱）。

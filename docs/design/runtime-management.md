@@ -14,13 +14,15 @@ DESIGN.md から分割した、Ollama ランタイムの確保から推論まで
 
 ## ダウンローダーと GPU 判定
 
-- ダウンローダーは一意な一時アーカイブと展開先を使い、配備後にマーカーを記録する。配備はファイル単位のコピー・上書きで、ディレクトリ全体のトランザクションではない。
-- Windows/Linux の ROCm は Full 本体を配備後、ROCm 追加アセットを重ねる。macOS は共通アセットを使う。Linux の `.tar.zst` 展開は外部 `tar` コマンドを使う。
-- GPU 判定は Windows の PowerShell CIM、Linux の `lspci`、macOS の `sysctl`。GPU が正常に0件と判定されたときだけ `CpuOnly` を選び、検出コマンドの起動失敗・異常終了・タイムアウトは例外として伝播する。NPU 情報も検出するが専用の推論経路はない。
-- `CpuOnly` と `Full` は同じ通常アセットを選び、CPU 専用の別配布物や GPU 無効化設定は意味しない。
+- ダウンローダーは一意な一時アーカイブと展開先を使い、必要なアーカイブをすべて展開し終えてから配備し、マーカーを記録する（取得の失敗・キャンセルでは既存の配備に触れない）。配備はファイル単位のコピー・上書きで、ディレクトリ全体のトランザクションではない。本体の配備では、実行ファイルが使用中なら取得前（配備の直前にも再確認）に既存に触れず失敗させ、マーカーを先に消してから `lib/ollama` を入れ替える。途中で失敗した配備は次回に取り直す。
+- Windows の `CpuOnly` は `HttpRangeStream` で zip の目次を先に読み、`lib/ollama/cuda_*` を除いたエントリだけを HTTP Range で取得する（約1.8GB のうち約38MB）。配布元のストレージは末尾指定（`bytes=-N`）を受け付けないため、`bytes=0-0` で全長を調べてから範囲を指定する。サーバーが Range に応じなければ全体を取得する。Linux の `.tar.zst` は順次形式で選択取得できず、macOS は CUDA を含まないため、どちらも全体を取得する。
+- x64 の Windows/Linux の ROCm は CUDA を除いた本体（Linux は通常アセット）に ROCm 追加アセットを重ねて配備する。配布物の無い arm64 と macOS は通常アセットを使う。Linux の `.tar.zst` は .NET の `ZstandardStream` と `TarFile` で展開し、`bin` と並ぶ `lib` を `runtime/lib` へ置く。
+- `Auto` は Windows では GPU を調べず `CpuOnly` を選ぶ。Ollama の Vulkan バックエンドで各社の専用 GPU を使えるため、初回取得の小ささを優先し、CUDA / ROCm の性能が要る利用者には明示指定を求める。
+- Windows 以外の GPU 判定は Linux の `lspci`（専用 GPU を優先）、macOS の `sysctl`。GPU が正常に0件と判定されたときだけ `CpuOnly` を選び、検出コマンドの起動失敗・異常終了・タイムアウトは `RuntimeInstallException` として伝播する。NPU 用の推論経路はない。
+- `CpuOnly` と `Full` は同じ通常アセットを参照し、CPU 専用の別配布物や GPU 無効化設定は意味しない。`CpuOnly` の内容は `Full` / `Rocm` にも含まれるため、`CpuOnly` の要求は版だけで取得済みと判定する。
 
 ## 設定の意味
 
-- `AutoDownloadRuntime=false` はキャッシュのバイナリ・版・バリアントを確認し、不一致なら例外とする。
+- `AutoDownloadRuntime=false` はキャッシュのバイナリ・版・バリアントを確認し、不一致なら例外とする（`CpuOnly` は版だけを見る）。
 - `AutoPullModel=false` は初期化時の自動取得だけを抑止し、明示的な `EnsureModelAsync` は禁止しない。
-- `RuntimeManager.GetRuntimeVersionAsync()` は稼働中の API を優先し、停止中または API の通常エラー時はキャッシュの `.version` を読む（未取得なら null）。API の `OperationCanceledException` はフォールバックせず伝播する。
+- `RuntimeManager.GetRuntimeVersionAsync()` は稼働中の API を優先し、停止中または API の通常エラー時はキャッシュの `.version` を読む（未取得なら null）。API の `OperationCanceledException` はフォールバックせず伝播する。`HttpClient.Timeout` の時間切れはキャンセルではなく通信の失敗として扱う。

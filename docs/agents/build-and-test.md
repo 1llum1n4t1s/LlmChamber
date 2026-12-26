@@ -4,7 +4,7 @@ AGENTS.md から参照する詳細手順。ビルド・テストの実行方法�
 
 ## 前提
 
-- .NET SDK は `global.json` が 11.0.100（`rollForward: latestFeature`）を指定する。
+- .NET SDK は `global.json` が 11.0.101（`rollForward: latestFeature`）を指定する。
 - `global.json` は Microsoft.Testing.Platform を選択している。`OutputType=Exe` の xUnit v3 テストプロジェクト（`test/LlmChamber.Tests/`、`test/LlmChamber.SuperResolution.Tests/`）を `dotnet run` で起動する。`dotnet test` の既定動作には頼らない。
 - `LlmChamber.slnx` は WPF・WinForms・Avalonia・Console のサンプルと Windows 専用の画像超解像モジュールを含むため、全体ビルドには Windows が必要。
 - 公開パッケージの TFM は DESIGN.md を参照する。
