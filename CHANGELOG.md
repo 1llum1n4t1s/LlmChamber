@@ -4,6 +4,8 @@ Git のバージョン記録・コミット差分と既存の変更履歴をも�
 
 ## 未リリース
 
+## [1.1.0] — 2026-12-26
+
 - 既定で取得する Ollama を 0.40.19 から 0.40.26 に更新。
 - `LlmChamber.Avalonia` が参照する Avalonia を 12.2.1 から 12.2.2 に更新。
 - Windows の既定（`RuntimeVariant.Auto`）と `CpuOnly` で取得する Ollama 本体を、CUDA を除いた部分だけの取得に変更（x64 で約1.8GB → 約38MB）。対応する専用 GPU は Vulkan で使われる。**NVIDIA で CUDA を使う場合は `RuntimeVariant.Full`、AMD で ROCm を使う場合は `Rocm` の指定が必要。** 同じ版を取得済みの場合はそのまま使う。
