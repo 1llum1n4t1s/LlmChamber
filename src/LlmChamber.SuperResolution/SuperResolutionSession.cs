@@ -12,6 +12,7 @@ public sealed class SuperResolutionSession : IDisposable
     private readonly long _maximumPixels;
     private readonly bool _preferGpu;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
     private InferenceSession? _session;
     private volatile bool _disposed;
 
@@ -40,13 +41,35 @@ public sealed class SuperResolutionSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await RunAsync(token => ModelCache.GetAsync(_directory, _model, progress, token), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>処理を1件ずつ実行する。実行中に破棄されたら処理を中断し、実行資源をここで解放する。</summary>
+    private async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            await ModelCache.GetAsync(_directory, _model, progress, cancellationToken).ConfigureAwait(false);
+            await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return await operation(linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Release();
+                if (_disposed) ReleaseSession();
+            }
         }
-        finally { _gate.Release(); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _disposed)
+        {
+            throw new ObjectDisposedException(nameof(SuperResolutionSession));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
     }
 
     /// <summary>初期化済みの場合、選択した実行プロバイダーを返す。</summary>
@@ -65,18 +88,15 @@ public sealed class SuperResolutionSession : IDisposable
         if (inputBytes != rgba32.Length || outputPixels > _maximumPixels || outputPixels > int.MaxValue / 4 || width > int.MaxValue / 4 || height > int.MaxValue / 4)
             throw new ArgumentException("画像サイズまたはデータ長が範囲外です。", nameof(rgba32));
         cancellationToken.ThrowIfCancellationRequested();
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        return await RunAsync(async token =>
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_session is null)
             {
-                string path = await ModelCache.GetAsync(_directory, _model, progress, cancellationToken).ConfigureAwait(false);
-                await Task.Run(() => Initialize(path, cancellationToken), cancellationToken).ConfigureAwait(false);
+                string path = await ModelCache.GetAsync(_directory, _model, progress, token).ConfigureAwait(false);
+                await Task.Run(() => Initialize(path, token), token).ConfigureAwait(false);
             }
-            return await Task.Run(() => Process(rgba32, width, height, progress, cancellationToken), cancellationToken).ConfigureAwait(false);
-        }
-        finally { _gate.Release(); }
+            return await Task.Run(() => Process(rgba32, width, height, progress, token), token).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     private void Initialize(string path, CancellationToken token)
@@ -173,11 +193,21 @@ public sealed class SuperResolutionSession : IDisposable
         float bottom = rgba[(y1 * width + x0) * 4 + 3] * (1 - fx) + rgba[(y1 * width + x1) * 4 + 3] * fx;
         return (byte)Math.Clamp((int)MathF.Round(top * (1 - fy) + bottom * fy), 0, 255);
     }
-    /// <summary>モデルと実行資源を解放する。</summary>
+    /// <summary>
+    /// モデルと実行資源を解放する。実行中の処理は中断して <see cref="ObjectDisposedException"/> で終わらせ、
+    /// その完了は待たない（資源は処理の終了時に解放される）。
+    /// </summary>
     public void Dispose()
     {
         _disposed = true;
-        _gate.Wait();
+        _shutdown.Cancel();
+        ReleaseSession();
+    }
+
+    /// <summary>処理が実行中でなければ実行資源を解放する。実行中なら、その処理が終了時に呼ぶ。</summary>
+    private void ReleaseSession()
+    {
+        if (!_gate.Wait(0)) return;
         try { _session?.Dispose(); _session = null; }
         finally { _gate.Release(); }
     }

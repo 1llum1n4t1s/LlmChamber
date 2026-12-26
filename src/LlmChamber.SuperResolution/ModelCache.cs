@@ -52,7 +52,12 @@ internal static class ModelCache
                 File.Move(temporary, path, true);
                 return path;
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally
+            {
+                // 後始末の失敗で本来の例外を隠さない
+                try { File.Delete(temporary); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
         finally { gate.Release(); }
     }

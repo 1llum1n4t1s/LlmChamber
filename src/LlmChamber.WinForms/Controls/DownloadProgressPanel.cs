@@ -137,6 +137,7 @@ public class DownloadProgressPanel : Panel
             if (progress == null)
             {
                 statusLabel.Text = $"{name}: 待機中";
+                statusLabel.ForeColor = SystemColors.ControlText;
                 progressBar.Value = 0;
                 return;
             }

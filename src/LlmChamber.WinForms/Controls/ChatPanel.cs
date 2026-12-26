@@ -160,11 +160,11 @@ public class ChatPanel : Panel
         }
         catch (OperationCanceledException)
         {
-            if (sessionVersion == _sessionVersion) AppendMessage("System", "応答がキャンセルされました。", Color.Gray);
+            if (!IsDisposed && sessionVersion == _sessionVersion) AppendMessageAfterResponse("System", "応答がキャンセルされました。", Color.Gray);
         }
         catch (Exception ex)
         {
-            if (sessionVersion == _sessionVersion) AppendMessage("System", $"エラー: {ex.Message}", Color.Red);
+            if (!IsDisposed && sessionVersion == _sessionVersion) AppendMessageAfterResponse("System", $"エラー: {ex.Message}", Color.Red);
         }
         finally
         {
@@ -172,7 +172,11 @@ public class ChatPanel : Panel
             _currentCts = null;
             _isSending = false;
 
-            if (InvokeRequired)
+            if (IsDisposed)
+            {
+                // 送信中に破棄されたため、戻す入力欄はない。
+            }
+            else if (InvokeRequired)
             {
                 Invoke(() =>
                 {
@@ -194,6 +198,13 @@ public class ChatPanel : Panel
     public void CancelCurrentRequest()
     {
         _currentCts?.Cancel();
+    }
+
+    /// <summary>応答の途中で終わったとき、改行してからメッセージを表示する。</summary>
+    private void AppendMessageAfterResponse(string role, string text, Color color)
+    {
+        AppendStreamEnd();
+        AppendMessage(role, text, color);
     }
 
     private void AppendMessage(string role, string text, Color color)
@@ -274,8 +285,8 @@ public class ChatPanel : Panel
     {
         if (disposing)
         {
+            // 解放は送信処理の finally が行う。
             _currentCts?.Cancel();
-            _currentCts?.Dispose();
         }
         base.Dispose(disposing);
     }

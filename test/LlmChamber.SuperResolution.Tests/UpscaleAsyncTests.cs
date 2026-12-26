@@ -214,6 +214,33 @@ public sealed class UpscaleAsyncTests
         }
     }
 
+    public sealed class DisposedWhileRunning
+    {
+        [Fact]
+        public async Task StopsWithObjectDisposed()
+        {
+            var (dir, session) = Arrange(tileSize: 2, padding: 1);
+            using var _ = dir;
+            var progress = new RecordingProgress(_ => session.Dispose());
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => session.UpscaleAsync(Source(5, 3), 5, 3, progress, Token));
+
+            Assert.Single(progress.Reports);
+        }
+
+        [Fact]
+        public async Task ReleasesTheModelFile()
+        {
+            var (dir, session) = Arrange(tileSize: 2, padding: 1);
+            using var _ = dir;
+            await Record.ExceptionAsync(() => session.UpscaleAsync(Source(5, 3), 5, 3, new RecordingProgress(_ => session.Dispose()), Token));
+
+            Exception? error = Record.Exception(() => File.Delete(Directory.GetFiles(dir.Path, "*.onnx").Single()));
+
+            Assert.Null(error);
+        }
+    }
+
     public sealed class Validation
     {
         private static Task Upscale(int length, int width, int height, long maximumPixels = 64L * 1024 * 1024)
