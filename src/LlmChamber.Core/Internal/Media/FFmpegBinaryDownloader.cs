@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -80,16 +81,19 @@ internal sealed class FFmpegBinaryDownloader
             await ExtractAsync(archivePath, extractDir, archiveExt, cancellationToken);
 
             // 展開済み構造: ffmpeg-master-latest-XXX/bin/{ffmpeg,ffprobe}[.exe]
+            // 配備が途中で失敗したときに、古いマーカーで完了済みと判定させない
+            File.Delete(markerPath);
             MergeExtractedContent(extractDir, ffmpegDir, executableName, os);
 
             // FFmpegは autobuild で日付が変わるので固定マーカー値を使用
-            await File.WriteAllTextAsync(markerPath, MarkerValue, cancellationToken);
+            // 配備は終わっているため、ここでのキャンセルで取り直しにしない
+            await File.WriteAllTextAsync(markerPath, MarkerValue, CancellationToken.None);
             return binaryPath;
         }
         finally
         {
-            if (File.Exists(archivePath)) File.Delete(archivePath);
-            if (Directory.Exists(extractDir)) Directory.Delete(extractDir, recursive: true);
+            TemporaryFiles.TryDeleteFile(archivePath);
+            TemporaryFiles.TryDeleteDirectory(extractDir);
         }
     }
 
@@ -130,8 +134,15 @@ internal sealed class FFmpegBinaryDownloader
             psi.ArgumentList.Add("-C");
             psi.ArgumentList.Add(extractDir);
 
-            using var process = Process.Start(psi)
-                ?? throw new MediaException("tar プロセスの起動に失敗しました。");
+            using var process = new Process { StartInfo = psi };
+            try
+            {
+                process.Start();
+            }
+            catch (Win32Exception ex)
+            {
+                throw new MediaException($"tar プロセスの起動に失敗しました: {ex.Message}", ex);
+            }
             await WaitForTarProcessAsync(process, cancellationToken);
         }
         else

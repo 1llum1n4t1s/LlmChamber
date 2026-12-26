@@ -15,7 +15,7 @@ internal sealed class SpeechSession : ISpeechSession
     private readonly SemaphoreSlim _whisperInitLock = new(1, 1);
     private readonly SemaphoreSlim _piperInitLock = new(1, 1);
     private readonly Dictionary<string, string> _voiceCache = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>DisposeAsync 時に待機中の WaitAsync を OperationCanceledException で起こすための CTS。</summary>
+    /// <summary>DisposeAsync 時に実行中の処理を OperationCanceledException で止めるための CTS。</summary>
     private readonly CancellationTokenSource _shutdownCts = new();
     /// <summary>volatile: lazy init double-check の outer 読み取りで ARM64 などのメモリモデル下でも stale を防ぐ。</summary>
     private volatile WhisperRunner? _whisperRunner;
@@ -31,7 +31,7 @@ internal sealed class SpeechSession : ISpeechSession
         PiperVoiceDownloader piperVoiceDownloader)
     {
         _options = options;
-        _cacheDirectory = cacheDirectory;
+        _cacheDirectory = Path.GetFullPath(cacheDirectory);
         _whisperBinaryDownloader = whisperBinaryDownloader;
         _whisperModelDownloader = whisperModelDownloader;
         _piperBinaryDownloader = piperBinaryDownloader;
@@ -46,13 +46,14 @@ internal sealed class SpeechSession : ISpeechSession
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
         // 入力ストリームを一時 WAV に書き出してから Whisper を呼ぶ
         string tmpWav = Path.Combine(Path.GetTempPath(), $"whisper-in-{Guid.NewGuid():N}.wav");
         try
         {
             await using (var fileStream = new FileStream(tmpWav, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                await audioStream.CopyToAsync(fileStream, cancellationToken);
+                await audioStream.CopyToAsync(fileStream, linkedCts.Token);
             }
             return await TranscribeFileAsync(tmpWav, options, cancellationToken);
         }
@@ -71,8 +72,11 @@ internal sealed class SpeechSession : ISpeechSession
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        var runner = await EnsureWhisperAsync(cancellationToken);
-        return await runner.TranscribeAsync(audioFilePath, options, cancellationToken);
+        // 外部プロセスの作業フォルダーは実行ファイルの場所なので、相対パスは先に絶対パスへ直す
+        audioFilePath = Path.GetFullPath(audioFilePath);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        var runner = await EnsureWhisperAsync(linkedCts.Token);
+        return await runner.TranscribeAsync(audioFilePath, options, linkedCts.Token);
     }
 
     public async Task<byte[]> SpeakAsync(
@@ -81,8 +85,10 @@ internal sealed class SpeechSession : ISpeechSession
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        var (runner, voicePath) = await EnsurePiperAsync(options?.Voice, cancellationToken);
-        return await runner.SpeakAsync(text, voicePath, options, cancellationToken);
+        ArgumentException.ThrowIfNullOrEmpty(text);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        var (runner, voicePath) = await EnsurePiperAsync(options?.Voice, linkedCts.Token);
+        return await runner.SpeakAsync(text, voicePath, options, linkedCts.Token);
     }
 
     public async Task SpeakToFileAsync(
@@ -92,8 +98,11 @@ internal sealed class SpeechSession : ISpeechSession
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        var (runner, voicePath) = await EnsurePiperAsync(options?.Voice, cancellationToken);
-        await runner.SpeakToFileAsync(text, voicePath, outputFilePath, options, cancellationToken);
+        ArgumentException.ThrowIfNullOrEmpty(text);
+        outputFilePath = Path.GetFullPath(outputFilePath);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        var (runner, voicePath) = await EnsurePiperAsync(options?.Voice, linkedCts.Token);
+        await runner.SpeakToFileAsync(text, voicePath, outputFilePath, options, linkedCts.Token);
     }
 
     /// <summary>Whisper を初期化（バイナリ + モデルの確保）。1回だけ実行。</summary>
@@ -101,10 +110,7 @@ internal sealed class SpeechSession : ISpeechSession
     {
         if (_whisperRunner is not null) return _whisperRunner;
 
-        // DisposeAsync で _shutdownCts.Cancel() が呼ばれると待機中の WaitAsync が
-        // OperationCanceledException で起きる（ObjectDisposedException ではなく）
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
-        await _whisperInitLock.WaitAsync(linkedCts.Token);
+        await _whisperInitLock.WaitAsync(cancellationToken);
         try
         {
             if (_whisperRunner is not null) return _whisperRunner;
@@ -113,11 +119,11 @@ internal sealed class SpeechSession : ISpeechSession
             string speechDir = Path.Combine(_cacheDirectory, "speech");
             string modelsDir = Path.Combine(speechDir, "models");
 
-            string binaryPath = _options.WhisperBinaryPath
+            string binaryPath = ToFullPath(_options.WhisperBinaryPath)
                 ?? await _whisperBinaryDownloader.EnsureBinaryAsync(
                     speechDir, progress, cancellationToken, allowDownload: _options.AutoDownload);
 
-            string modelPath = _options.WhisperModelPath
+            string modelPath = ToFullPath(_options.WhisperModelPath)
                 ?? await _whisperModelDownloader.EnsureModelAsync(
                     modelsDir, _options.WhisperModel, progress, cancellationToken, allowDownload: _options.AutoDownload);
 
@@ -138,8 +144,7 @@ internal sealed class SpeechSession : ISpeechSession
     /// <summary>Piper を初期化（バイナリ確保 + voice 確保）。バイナリは1回だけ、voiceは要求毎にキャッシュ。</summary>
     private async Task<(PiperRunner Runner, string VoicePath)> EnsurePiperAsync(string? requestedVoice, CancellationToken cancellationToken)
     {
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
-        await _piperInitLock.WaitAsync(linkedCts.Token);
+        await _piperInitLock.WaitAsync(cancellationToken);
         try
         {
             var progress = new Progress<DownloadProgress>(p => ResourceDownloadProgress?.Invoke(this, p));
@@ -148,7 +153,7 @@ internal sealed class SpeechSession : ISpeechSession
 
             if (_piperRunner is null)
             {
-                string binaryPath = _options.PiperBinaryPath
+                string binaryPath = ToFullPath(_options.PiperBinaryPath)
                     ?? await _piperBinaryDownloader.EnsureBinaryAsync(
                         speechDir, progress, cancellationToken, allowDownload: _options.AutoDownload);
 
@@ -174,13 +179,14 @@ internal sealed class SpeechSession : ISpeechSession
         }
     }
 
+    private static string? ToFullPath(string? path) => string.IsNullOrEmpty(path) ? path : Path.GetFullPath(path);
+
     public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return ValueTask.CompletedTask;
-        // 待機中の WaitAsync を OperationCanceledException で起こしてから SemaphoreSlim を Dispose する
+        // 待機中の処理・ダウンロード・外部プロセスを OperationCanceledException で止める。
+        // セマフォは処理側が解放するため破棄しない（待機ハンドルも確保していない）。
         try { _shutdownCts.Cancel(); } catch { /* ignore */ }
-        _whisperInitLock.Dispose();
-        _piperInitLock.Dispose();
         _shutdownCts.Dispose();
         return ValueTask.CompletedTask;
     }

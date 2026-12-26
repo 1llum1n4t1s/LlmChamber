@@ -9,7 +9,7 @@ namespace LlmChamber.Internal.Speech;
 
 /// <summary>
 /// whisper-cli プロセスを起動して文字起こしを実行する。
-/// 入力WAVは16kHzモノラル想定（whisper.cppの制約）。WAV以外は ffmpeg 経由で変換が必要。
+/// 入力は whisper-cli が読める WAV / MP3 / OGG / FLAC（形式の判定と 16kHz への変換は whisper-cli が行う）。
 /// </summary>
 internal sealed class WhisperRunner
 {
@@ -24,7 +24,6 @@ internal sealed class WhisperRunner
 
     /// <summary>
     /// 音声ファイルを文字起こしする。
-    /// whisper.cpp は WAV 16kHz モノラル PCM を期待する。
     /// </summary>
     public async Task<TranscriptionResult> TranscribeAsync(
         string audioFilePath,
@@ -54,7 +53,7 @@ internal sealed class WhisperRunner
         {
             var (exitCode, stderr) = await ProcessRunner.RunAsync(
                 psi,
-                () => new SpeechRuntimeException("whisper-cli プロセスの起動に失敗しました。"),
+                (reason, ex) => new SpeechRuntimeException($"whisper-cli {reason}", null, null, ex),
                 stdinWriter: null,
                 cancellationToken);
 
@@ -73,7 +72,14 @@ internal sealed class WhisperRunner
             }
 
             string json = await File.ReadAllTextAsync(jsonOutputPath, cancellationToken);
-            return ParseWhisperJson(json, options.IncludeSegments);
+            try
+            {
+                return ParseWhisperJson(json, options.IncludeSegments);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                throw new SpeechRuntimeException("whisper-cli の出力JSONを解析できません。", exitCode, stderr, ex);
+            }
         }
         finally
         {
@@ -170,6 +176,12 @@ internal sealed class WhisperRunner
         string normalized = value.Replace(',', '.');
         if (TimeSpan.TryParseExact(normalized, @"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture, out var ts))
             return ts;
+        // 24時間以上は時の部分が23を超えるため、時だけを分けて読む
+        int colon = normalized.IndexOf(':');
+        if (colon > 0 &&
+            int.TryParse(normalized[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out int hours) &&
+            TimeSpan.TryParseExact(normalized[(colon + 1)..], @"mm\:ss\.fff", CultureInfo.InvariantCulture, out ts))
+            return ts + TimeSpan.FromHours(hours);
         if (TimeSpan.TryParse(normalized, CultureInfo.InvariantCulture, out ts))
             return ts;
 

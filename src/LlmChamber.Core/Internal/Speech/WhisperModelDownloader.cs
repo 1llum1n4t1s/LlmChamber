@@ -52,27 +52,9 @@ internal sealed class WhisperModelDownloader
 
         progress?.Report(new DownloadProgress(0, null, null, $"モデルダウンロード開始: {fileName}"));
 
-        // アトミック書き込み: .tmp に書いて成功時に rename
-        string tmpPath = modelPath + ".tmp";
-
-        try
-        {
-            await HttpFileDownloader.DownloadAsync(
-                _httpClient, url, tmpPath, progress, $"Whisperモデル {fileName} ダウンロード中...", cancellationToken);
-
-            // アトミックリネーム（File.Delete→File.Move の TOCTOU を避ける）
-            File.Move(tmpPath, modelPath, overwrite: true);
-
-            return modelPath;
-        }
-        catch
-        {
-            if (File.Exists(tmpPath))
-            {
-                try { File.Delete(tmpPath); } catch { /* ignore */ }
-            }
-            throw;
-        }
+        await HttpFileDownloader.DownloadAtomicallyAsync(
+            _httpClient, url, modelPath, progress, $"Whisperモデル {fileName} ダウンロード中...", cancellationToken);
+        return modelPath;
     }
 
     /// <summary>モデルサイズ → ggml ファイル名。</summary>

@@ -2,7 +2,7 @@ namespace LlmChamber.Speech;
 
 /// <summary>音声文字起こし（STT）の結果。</summary>
 /// <param name="Text">文字起こし全文。</param>
-/// <param name="Duration">音声の長さ。</param>
+/// <param name="Duration">最後のセグメントの終了時刻。セグメントが無い場合は null。</param>
 /// <param name="Segments">タイムスタンプ付きセグメント。</param>
 /// <param name="DetectedLanguage">検出された言語コード（例: "ja", "en"）。</param>
 public sealed record TranscriptionResult(
@@ -43,7 +43,7 @@ public sealed class TranscribeOptions
 public sealed class SpeakOptions
 {
     /// <summary>
-    /// 使用する Piper voice。例: "en_US-amy-medium", "ja_JP-takumi-medium"。
+    /// 使用する Piper voice。例: "en_US-amy-medium", "de_DE-thorsten-medium"。
     /// nullの場合、<see cref="SpeechOptions.DefaultVoice"/> を使用する。
     /// </summary>
     public string? Voice { get; set; }
@@ -53,7 +53,7 @@ public sealed class SpeakOptions
     /// </summary>
     public float SpeakingRate { get; set; } = 1.0f;
 
-    /// <summary>音声の高さスケール（0.5～2.0）。1.0が標準。</summary>
+    /// <summary>生成時のノイズ量（Piper の noise_scale）。大きいほど発話の変化が増える。音声の高さは変わらない。標準は 0.667。</summary>
     public float NoiseScale { get; set; } = 0.667f;
 }
 

@@ -36,7 +36,7 @@ internal sealed class PiperRunner
 
         try
         {
-            await SpeakToFileAsync(text, voiceModelPath, tmpWavPath, options, cancellationToken);
+            await SynthesizeAsync(text, voiceModelPath, tmpWavPath, options, cancellationToken);
             return await File.ReadAllBytesAsync(tmpWavPath, cancellationToken);
         }
         finally
@@ -64,7 +64,10 @@ internal sealed class PiperRunner
         };
     }
 
-    /// <summary>テキストを音声合成して WAV ファイルに書き出す。</summary>
+    /// <summary>
+    /// テキストを音声合成して WAV ファイルに書き出す。
+    /// piper は出力先に書き込めなくても終了コード 0 を返し、長いパスにも対応しないため、合成後にこちらで書き込む。
+    /// </summary>
     public async Task SpeakToFileAsync(
         string text,
         string voiceModelPath,
@@ -72,9 +75,28 @@ internal sealed class PiperRunner
         SpeakOptions? options,
         CancellationToken cancellationToken = default)
     {
-        options ??= new SpeakOptions();
+        byte[] wav = await SpeakAsync(text, voiceModelPath, options, cancellationToken);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(outputWavPath)!);
+            // 書きかけのファイルを残さないよう、ここからはキャンセルしない
+            await File.WriteAllBytesAsync(outputWavPath, wav, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new SpeechRuntimeException($"音声ファイルを書き込めませんでした: {outputWavPath}", null, null, ex);
+        }
+    }
 
-        var args = BuildArguments(voiceModelPath, outputWavPath, options);
+    /// <summary>piper を実行し、まだ存在しない wavPath へ出力させる。</summary>
+    private async Task SynthesizeAsync(
+        string text,
+        string voiceModelPath,
+        string wavPath,
+        SpeakOptions options,
+        CancellationToken cancellationToken)
+    {
+        var args = BuildArguments(voiceModelPath, wavPath, options);
 
         var psi = new ProcessStartInfo
         {
@@ -92,14 +114,12 @@ internal sealed class PiperRunner
         };
         foreach (var arg in args) psi.ArgumentList.Add(arg);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(outputWavPath)!);
-
         // RedirectStandardOutput=true だが piper の出力は --output_file で WAV に書き出すので
         // 通常 stdout は空。ただし起動初期に診断メッセージが出ると pipe バッファが詰まって
         // WaitForExitAsync がデッドロックするため、ProcessRunner が stdout を drain する
         var (exitCode, stderr) = await ProcessRunner.RunAsync(
             psi,
-            () => new SpeechRuntimeException("piper プロセスの起動に失敗しました。"),
+            (reason, ex) => new SpeechRuntimeException($"piper {reason}", null, null, ex),
             async (process, ct) =>
             {
                 // テキストを stdin に流す
@@ -116,7 +136,7 @@ internal sealed class PiperRunner
                 exitCode, stderr);
         }
 
-        if (!File.Exists(outputWavPath))
+        if (!File.Exists(wavPath))
         {
             throw new SpeechRuntimeException(
                 "piper の出力WAVファイルが見つかりません。",

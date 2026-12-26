@@ -164,6 +164,33 @@ public class SpeechSessionTranscribeStreamTests
         Assert.Equal("streamed", result.Text);
     }
 
+    private sealed class StalledStream : MemoryStream
+    {
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            Reading.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task ADisposeWhileTheInputStreamIsRead_CancelsTheTranscription()
+    {
+        using var dir = new SpeechMediaSupport.TempDir();
+        using var client = new HttpClient(new SpeechMediaSupport.StubHandler(_ => SpeechMediaSupport.Bytes([1])));
+        await using var session = Open(dir.Path, client);
+        var stream = new StalledStream();
+        Task transcription = session.TranscribeAsync(stream, cancellationToken: TestContext.Current.CancellationToken);
+        await stream.Reading.Task;
+
+        await session.DisposeAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => transcription.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public async Task AStream_IsHandedOverAsAFileThatIsRemovedAfterwards()
     {
@@ -292,6 +319,60 @@ public class SpeechSessionSpeakTests
         await session.SpeakAsync("two", new SpeakOptions { Voice = "de_DE-thorsten-low" }, TestContext.Current.CancellationToken);
 
         Assert.Equal(4, handler.Urls.Count);
+    }
+
+    [Fact]
+    public async Task AnEmptyText_IsRejectedAndKeepsTheExistingFile()
+    {
+        using var dir = new SpeechMediaSupport.TempDir();
+        var (session, _, client) = Open(dir.Path);
+        using var owner = client;
+        await using var disposable = session;
+        string output = Path.Combine(dir.Path, "speech.wav");
+        await File.WriteAllTextAsync(output, "old", TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => session.SpeakToFileAsync("", output, cancellationToken: TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => session.SpeakAsync("", cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal("old", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task SpeakToFile_WhenPiperWritesNothing_ThrowsAndKeepsTheExistingFile()
+    {
+        using var dir = new SpeechMediaSupport.TempDir();
+        string silent = SpeechMediaSupport.FakeExecutable(dir.Path, "silent-piper", exitCode: 0, readsStdin: true);
+        var (session, _, client) = Open(dir.Path, new SpeechOptions { PiperBinaryPath = silent });
+        using var owner = client;
+        await using var disposable = session;
+        string output = Path.Combine(dir.Path, "speech.wav");
+        await File.WriteAllTextAsync(output, "old", TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<SpeechRuntimeException>(
+            () => session.SpeakToFileAsync("hello", output, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal("old", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task SpeakToFile_WhenTheExistingFileCannotBeWritten_Throws()
+    {
+        Assert.SkipWhen(!OperatingSystem.IsWindows(), "開いているファイルへの書き込みが拒否されるのは Windows だけ。");
+        using var dir = new SpeechMediaSupport.TempDir();
+        var (session, _, client) = Open(dir.Path);
+        using var owner = client;
+        await using var disposable = session;
+        string output = Path.Combine(dir.Path, "speech.wav");
+        await File.WriteAllTextAsync(output, "old", TestContext.Current.CancellationToken);
+        using var playing = new FileStream(output, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        await Assert.ThrowsAsync<SpeechRuntimeException>(
+            () => session.SpeakToFileAsync("hello", output, cancellationToken: TestContext.Current.CancellationToken));
+
+        using var reader = new StreamReader(playing);
+        Assert.Equal("old", await reader.ReadToEndAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]

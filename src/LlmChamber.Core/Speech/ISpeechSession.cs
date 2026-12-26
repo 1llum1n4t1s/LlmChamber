@@ -38,6 +38,7 @@ public interface ISpeechSession : IAsyncDisposable
     /// <param name="text">読み上げるテキスト。</param>
     /// <param name="options">TTSオプション。</param>
     /// <param name="cancellationToken">キャンセルトークン。</param>
+    /// <exception cref="ArgumentException"><paramref name="text"/> が空の場合。</exception>
     /// <exception cref="SpeechRuntimeException">Piperプロセスの実行に失敗した場合。</exception>
     Task<byte[]> SpeakAsync(
         string text,
@@ -51,6 +52,8 @@ public interface ISpeechSession : IAsyncDisposable
     /// <param name="outputFilePath">出力WAVファイルパス。</param>
     /// <param name="options">TTSオプション。</param>
     /// <param name="cancellationToken">キャンセルトークン。</param>
+    /// <exception cref="ArgumentException"><paramref name="text"/> が空の場合。</exception>
+    /// <exception cref="SpeechRuntimeException">Piperプロセスの実行、または音声ファイルの書き込みに失敗した場合。</exception>
     Task SpeakToFileAsync(
         string text,
         string outputFilePath,

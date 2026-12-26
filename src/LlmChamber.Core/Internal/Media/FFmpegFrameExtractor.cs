@@ -48,7 +48,8 @@ internal sealed class FFmpegFrameExtractor
 
             // 抽出されたフレームを順に yield
             var frameFiles = Directory.EnumerateFiles(framesDir, $"frame-*.{formatExt}")
-                .OrderBy(p => p, StringComparer.Ordinal)
+                .OrderBy(p => p.Length) // 10万枚目から桁数が増える
+                .ThenBy(p => p, StringComparer.Ordinal)
                 .ToList();
 
             int frameIndex = 0;
@@ -74,20 +75,27 @@ internal sealed class FFmpegFrameExtractor
         // FFmpeg 引数構築
         // -vf fps=1/interval : 指定秒ごとに1フレーム
         // -frames:v N        : 最大N枚（MaxFrames>0 のとき）
-        // -vf scale=W:-2     : 最大幅指定
+        // -vf scale=...      : 最大幅指定（小さい動画は拡大しない）
         // -q:v               : JPEG品質
+        if (!double.IsFinite(options.FrameIntervalSeconds) || options.FrameIntervalSeconds < 0.001)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options), options.FrameIntervalSeconds, "FrameIntervalSeconds には 0.001 以上の有限値を指定してください。");
+        }
+
         var args = new List<string>
         {
+            "-nostdin", // 親プロセスの標準入力を読ませない
             "-y", // 上書き許可
             "-i", videoFilePath,
         };
 
         // フィルタチェイン: fps + scale を 1 つの -vf で渡す
         var filterChain = new List<string>();
-        filterChain.Add($"fps=1/{options.FrameIntervalSeconds.ToString("0.###", CultureInfo.InvariantCulture)}");
+        filterChain.Add($"fps=1/{options.FrameIntervalSeconds.ToString("0.#########", CultureInfo.InvariantCulture)}");
         if (options.MaxFrameWidth > 0)
         {
-            filterChain.Add($"scale={options.MaxFrameWidth}:-2");
+            filterChain.Add($"scale='min({options.MaxFrameWidth},iw)':-2");
         }
         args.Add("-vf");
         args.Add(string.Join(",", filterChain));
@@ -123,7 +131,7 @@ internal sealed class FFmpegFrameExtractor
 
         var (exitCode, stderr) = await ProcessRunner.RunAsync(
             psi,
-            () => new FFmpegRuntimeException("ffmpeg プロセスの起動に失敗しました。"),
+            (reason, ex) => new FFmpegRuntimeException($"ffmpeg {reason}", null, null, ex),
             stdinWriter: null,
             cancellationToken);
 

@@ -20,7 +20,7 @@ internal sealed class VideoSession : IVideoSession
     private readonly FFmpegBinaryDownloader _ffmpegBinaryDownloader;
     private readonly FrameAnalyzer _frameAnalyzer;
     private readonly SemaphoreSlim _initLock = new(1, 1);
-    /// <summary>DisposeAsync 時に待機中の WaitAsync を OperationCanceledException で起こすための CTS。</summary>
+    /// <summary>DisposeAsync 時に実行中の処理を OperationCanceledException で止めるための CTS。</summary>
     private readonly CancellationTokenSource _shutdownCts = new();
     /// <summary>volatile: lazy init double-check の outer 読み取りで ARM64 などのメモリモデル下でも stale を防ぐ。</summary>
     private volatile FFmpegFrameExtractor? _extractor;
@@ -33,7 +33,7 @@ internal sealed class VideoSession : IVideoSession
         FrameAnalyzer frameAnalyzer)
     {
         _options = options;
-        _cacheDirectory = cacheDirectory;
+        _cacheDirectory = Path.GetFullPath(cacheDirectory);
         _ffmpegBinaryDownloader = ffmpegBinaryDownloader;
         _frameAnalyzer = frameAnalyzer;
     }
@@ -47,10 +47,13 @@ internal sealed class VideoSession : IVideoSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        // 外部プロセスの作業フォルダーは実行ファイルの場所なので、相対パスは先に絶対パスへ直す
+        videoFilePath = Path.GetFullPath(videoFilePath);
         options ??= new VideoAnalysisOptions();
-        var extractor = await EnsureExtractorAsync(cancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        var extractor = await EnsureExtractorAsync(linkedCts.Token);
 
-        await foreach (var frame in extractor.ExtractAsync(videoFilePath, options, cancellationToken))
+        await foreach (var frame in extractor.ExtractAsync(videoFilePath, options, linkedCts.Token))
         {
             if (!options.AnalyzeFrames)
             {
@@ -59,7 +62,7 @@ internal sealed class VideoSession : IVideoSession
             }
 
             string framePrompt = BuildFramePrompt(prompt, options.FramePromptTemplate, frame);
-            string description = await _frameAnalyzer(framePrompt, frame.ImageBytes, cancellationToken);
+            string description = await _frameAnalyzer(framePrompt, frame.ImageBytes, linkedCts.Token);
 
             yield return frame with { Description = description };
         }
@@ -71,10 +74,12 @@ internal sealed class VideoSession : IVideoSession
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        videoFilePath = Path.GetFullPath(videoFilePath);
         options ??= new VideoAnalysisOptions { AnalyzeFrames = false };
 
-        var extractor = await EnsureExtractorAsync(cancellationToken);
-        await foreach (var frame in extractor.ExtractAsync(videoFilePath, options, cancellationToken))
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
+        var extractor = await EnsureExtractorAsync(linkedCts.Token);
+        await foreach (var frame in extractor.ExtractAsync(videoFilePath, options, linkedCts.Token))
         {
             yield return frame;
         }
@@ -84,8 +89,7 @@ internal sealed class VideoSession : IVideoSession
     {
         if (_extractor is not null) return _extractor;
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
-        await _initLock.WaitAsync(linkedCts.Token);
+        await _initLock.WaitAsync(cancellationToken);
         try
         {
             if (_extractor is not null) return _extractor;
@@ -93,7 +97,7 @@ internal sealed class VideoSession : IVideoSession
             string mediaDir = Path.Combine(_cacheDirectory, "media");
             var progress = new Progress<DownloadProgress>(p => ResourceDownloadProgress?.Invoke(this, p));
 
-            string binaryPath = _options.FFmpegBinaryPath
+            string binaryPath = (_options.FFmpegBinaryPath is { Length: > 0 } path ? Path.GetFullPath(path) : _options.FFmpegBinaryPath)
                 ?? await _ffmpegBinaryDownloader.EnsureBinaryAsync(
                     mediaDir, progress, cancellationToken, allowDownload: _options.AutoDownload);
 
@@ -122,8 +126,8 @@ internal sealed class VideoSession : IVideoSession
     public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return ValueTask.CompletedTask;
+        // セマフォは処理側が解放するため破棄しない（待機ハンドルも確保していない）。
         try { _shutdownCts.Cancel(); } catch { /* ignore */ }
-        _initLock.Dispose();
         _shutdownCts.Dispose();
         return ValueTask.CompletedTask;
     }

@@ -81,7 +81,7 @@ public class PiperVoiceDownloaderBuildHuggingFaceVoicePathTests
 public class PiperVoiceDownloaderEnsureVoiceTests
 {
     private const string Voice = "en_US-amy-medium";
-    private const string BaseUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/";
+    private const string BaseUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/b4e358ffcb232591bf73a540e70f7de528e4174a/en/en_US/amy/medium/";
 
     private static (PiperVoiceDownloader Downloader, SpeechMediaSupport.StubHandler Handler, HttpClient Client) Setup(
         Func<string, HttpResponseMessage>? respond = null)
@@ -143,7 +143,7 @@ public class PiperVoiceDownloaderEnsureVoiceTests
     }
 
     [Fact]
-    public async Task OnlyTheOnnxCached_DownloadsTheConfiguration()
+    public async Task OnlyTheOnnxCached_DownloadsBothWithTheConfigurationLast()
     {
         using var dir = new SpeechMediaSupport.TempDir();
         await File.WriteAllBytesAsync(Path.Combine(dir.Path, $"{Voice}.onnx"), [9], TestContext.Current.CancellationToken);
@@ -152,11 +152,11 @@ public class PiperVoiceDownloaderEnsureVoiceTests
 
         await downloader.EnsureVoiceAsync(dir.Path, Voice, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal([BaseUrl + $"{Voice}.onnx.json"], handler.Urls);
+        Assert.Equal([BaseUrl + $"{Voice}.onnx", BaseUrl + $"{Voice}.onnx.json"], handler.Urls);
     }
 
     [Fact]
-    public async Task OnlyTheConfigurationCached_DownloadsTheOnnx()
+    public async Task OnlyTheConfigurationCached_DownloadsBothWithTheOnnxLast()
     {
         using var dir = new SpeechMediaSupport.TempDir();
         await File.WriteAllBytesAsync(Path.Combine(dir.Path, $"{Voice}.onnx.json"), [9], TestContext.Current.CancellationToken);
@@ -165,7 +165,7 @@ public class PiperVoiceDownloaderEnsureVoiceTests
 
         await downloader.EnsureVoiceAsync(dir.Path, Voice, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal([BaseUrl + $"{Voice}.onnx"], handler.Urls);
+        Assert.Equal([BaseUrl + $"{Voice}.onnx.json", BaseUrl + $"{Voice}.onnx"], handler.Urls);
     }
 
     [Fact]

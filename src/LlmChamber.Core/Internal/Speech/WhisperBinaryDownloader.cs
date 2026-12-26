@@ -12,7 +12,7 @@ namespace LlmChamber.Internal.Speech;
 /// </summary>
 internal sealed class WhisperBinaryDownloader
 {
-    // 既存の公式バイナリ資産を持つ最新安定版。v1.9.4 はソースのみのため、
+    // 既存の公式バイナリ資産を持つ最新安定版。v1.9.3 以降の版タグはソースのみのため、
     // 同じ取得方式の安定版資産が公開された時点で再確認する。
     internal const string DefaultWhisperVersion = "v1.9.2";
     private const string WhisperReleaseUrlTemplate =
@@ -92,15 +92,18 @@ internal sealed class WhisperBinaryDownloader
             await Task.Run(() => ZipFile.ExtractToDirectory(archivePath, extractDir, overwriteFiles: true), cancellationToken);
 
             // バイナリ + 同梱DLLを whisperDir に展開
+            // 配備が途中で失敗したときに、古いマーカーで完了済みと判定させない
+            File.Delete(versionMarkerPath);
             MergeExtractedContent(extractDir, whisperDir, binaryName, os);
 
-            await File.WriteAllTextAsync(versionMarkerPath, DefaultWhisperVersion, cancellationToken);
+            // 配備は終わっているため、ここでのキャンセルで取り直しにしない
+            await File.WriteAllTextAsync(versionMarkerPath, DefaultWhisperVersion, CancellationToken.None);
             return binaryPath;
         }
         finally
         {
-            if (File.Exists(archivePath)) File.Delete(archivePath);
-            if (Directory.Exists(extractDir)) Directory.Delete(extractDir, recursive: true);
+            TemporaryFiles.TryDeleteFile(archivePath);
+            TemporaryFiles.TryDeleteDirectory(extractDir);
         }
     }
 

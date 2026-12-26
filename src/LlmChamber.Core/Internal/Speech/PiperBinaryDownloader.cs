@@ -83,15 +83,18 @@ internal sealed class PiperBinaryDownloader
             Directory.CreateDirectory(extractDir);
             await ExtractAsync(archivePath, extractDir, archiveExt, cancellationToken);
 
+            // 配備が途中で失敗したときに、古いマーカーで完了済みと判定させない
+            File.Delete(versionMarkerPath);
             MergeExtractedContent(extractDir, piperDir, binaryName, os);
 
-            await File.WriteAllTextAsync(versionMarkerPath, DefaultPiperVersion, cancellationToken);
+            // 配備は終わっているため、ここでのキャンセルで取り直しにしない
+            await File.WriteAllTextAsync(versionMarkerPath, DefaultPiperVersion, CancellationToken.None);
             return binaryPath;
         }
         finally
         {
-            if (File.Exists(archivePath)) File.Delete(archivePath);
-            if (Directory.Exists(extractDir)) Directory.Delete(extractDir, recursive: true);
+            TemporaryFiles.TryDeleteFile(archivePath);
+            TemporaryFiles.TryDeleteDirectory(extractDir);
         }
     }
 

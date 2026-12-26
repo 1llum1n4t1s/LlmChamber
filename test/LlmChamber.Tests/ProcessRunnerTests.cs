@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using LlmChamber.Internal;
 using Xunit;
@@ -6,13 +7,13 @@ namespace LlmChamber.Tests;
 
 public class ProcessRunnerTests
 {
-    private static readonly Func<Exception> StartFailed = () => new InvalidOperationException("start failed");
+    private static readonly Func<string, Exception, Exception> CreateException = (reason, ex) => new InvalidOperationException(reason, ex);
 
     [Fact]
     public async Task RunAsync_ASilentSuccess()
     {
         var result = await ProcessRunner.RunAsync(
-            ShellChild.Silent(), StartFailed, stdinWriter: null, TestContext.Current.CancellationToken);
+            ShellChild.Silent(), CreateException, stdinWriter: null, TestContext.Current.CancellationToken);
 
         Assert.Equal((0, ""), result);
     }
@@ -21,7 +22,7 @@ public class ProcessRunnerTests
     public async Task RunAsync_NonZeroExit_ReturnsExitCodeAndStandardError()
     {
         var result = await ProcessRunner.RunAsync(
-            ShellChild.Exit(7, "runner-error"), StartFailed, stdinWriter: null, TestContext.Current.CancellationToken);
+            ShellChild.Exit(7, "runner-error"), CreateException, stdinWriter: null, TestContext.Current.CancellationToken);
 
         Assert.Equal((7, ShellChild.Line("runner-error")), result);
     }
@@ -31,7 +32,7 @@ public class ProcessRunnerTests
     {
         var result = await ProcessRunner.RunAsync(
             ShellChild.EchoStandardInputToStandardError(),
-            StartFailed,
+            CreateException,
             async (process, token) =>
             {
                 await process.StandardInput.WriteLineAsync("from-stdin".AsMemory(), token);
@@ -50,7 +51,7 @@ public class ProcessRunnerTests
 
         var result = await ProcessRunner.RunAsync(
             ShellChild.FloodStandardOutput(lines: 600, text: "stdout-filler-line-stdout-filler-line"),
-            StartFailed,
+            CreateException,
             stdinWriter: null,
             timeout.Token);
 
@@ -66,7 +67,7 @@ public class ProcessRunnerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ProcessRunner.RunAsync(
                 ShellChild.Hang(),
-                StartFailed,
+                CreateException,
                 (process, _) =>
                 {
                     processId = process.Id;
@@ -86,7 +87,7 @@ public class ProcessRunnerTests
         await Assert.ThrowsAsync<OperationCanceledException>(
             () => ProcessRunner.RunAsync(
                 ShellChild.Hang(),
-                StartFailed,
+                CreateException,
                 (process, _) =>
                 {
                     processId = process.Id;
@@ -95,6 +96,45 @@ public class ProcessRunnerTests
                 TestContext.Current.CancellationToken));
 
         Assert.True(await WaitUntilGoneAsync(processId));
+    }
+
+    [Fact]
+    public async Task RunAsync_ACommandThatCannotStart_ThrowsTheCreatedException()
+    {
+        var startInfo = new ProcessStartInfo(Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}"))
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => ProcessRunner.RunAsync(startInfo, CreateException, stdinWriter: null, TestContext.Current.CancellationToken));
+
+        Assert.IsType<Win32Exception>(exception.InnerException);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFailedStdinWriteOfAFailingChild_ReturnsTheExitCodeAndStandardError()
+    {
+        var result = await ProcessRunner.RunAsync(
+            ShellChild.Exit(7, "runner-error"),
+            CreateException,
+            (_, _) => throw new IOException("broken pipe"),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((7, ShellChild.Line("runner-error")), result);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFailedStdinWriteOfASuccessfulChild_ThrowsTheCreatedException()
+    {
+        var failure = new IOException("broken pipe");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => ProcessRunner.RunAsync(
+                ShellChild.Silent(), CreateException, (_, _) => throw failure, TestContext.Current.CancellationToken));
+
+        Assert.Same(failure, exception.InnerException);
     }
 
     private static async Task<bool> WaitUntilGoneAsync(int processId)

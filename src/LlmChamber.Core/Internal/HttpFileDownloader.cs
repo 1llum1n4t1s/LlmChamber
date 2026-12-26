@@ -13,12 +13,67 @@ internal static class HttpFileDownloader
         HttpClient client, string url, string targetPath, IProgress<DownloadProgress>? progress,
         string progressMessage, CancellationToken cancellationToken)
     {
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var response = await SendAsync(client, request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         long? totalBytes = response.Content.Headers.ContentLength;
         await using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
         await DownloadAsync(contentStream, totalBytes, targetPath, progress, progressMessage, cancellationToken);
+    }
+
+    /// <summary>
+    /// ヘッダーまでを受信する。HttpClient の Timeout による中断は、呼び出し元のキャンセルと区別できるよう
+    /// HttpRequestException に変換する。
+    /// </summary>
+    public static async Task<HttpResponseMessage> SendAsync(
+        HttpClient client, HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            throw new HttpRequestException($"サーバーの応答が時間内に得られませんでした: {ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
+    /// URL を一意名の一時ファイルへ取得し、完了後に targetPath へ置き換える。失敗時は一時ファイルを削除する。
+    /// </summary>
+    public static async Task DownloadAtomicallyAsync(
+        HttpClient client, string url, string targetPath, IProgress<DownloadProgress>? progress,
+        string progressMessage, CancellationToken cancellationToken)
+    {
+        DeleteStaleTemporaryFiles(targetPath);
+        string tmpPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await DownloadAsync(client, url, tmpPath, progress, progressMessage, cancellationToken);
+            try
+            {
+                File.Move(tmpPath, targetPath, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(targetPath))
+            {
+                // 別のプロセスが先に同じファイルを完成させて使用中。そのまま使う。
+            }
+        }
+        finally
+        {
+            TemporaryFiles.TryDeleteFile(tmpPath);
+        }
+    }
+
+    /// <summary>強制終了で残った古い一時ファイルを消す。取得中のものに触れないよう、1日以上更新のないものに限る。</summary>
+    private static void DeleteStaleTemporaryFiles(string targetPath)
+    {
+        string directory = Path.GetDirectoryName(Path.GetFullPath(targetPath))!;
+        foreach (string path in Directory.EnumerateFiles(directory, Path.GetFileName(targetPath) + "*.tmp"))
+        {
+            if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-1)) TemporaryFiles.TryDeleteFile(path);
+        }
     }
 
     public static async Task DownloadAsync(

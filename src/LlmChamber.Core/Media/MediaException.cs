@@ -33,4 +33,12 @@ public class FFmpegRuntimeException : MediaException
         ExitCode = exitCode;
         StandardError = standardError;
     }
+
+    /// <summary>内部例外付きで新しいインスタンスを初期化する。</summary>
+    public FFmpegRuntimeException(string message, int? exitCode, string? standardError, Exception innerException)
+        : base(message, innerException)
+    {
+        ExitCode = exitCode;
+        StandardError = standardError;
+    }
 }

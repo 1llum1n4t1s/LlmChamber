@@ -6,12 +6,16 @@ namespace LlmChamber.Internal.Speech;
 
 /// <summary>
 /// HuggingFace から Piper voice (.onnx + .onnx.json) をダウンロードする。
-/// Voice 命名規則: {locale}-{name}-{quality} 例: "en_US-amy-medium", "ja_JP-takumi-medium"
+/// Voice 命名規則: {locale}-{name}-{quality} 例: "en_US-amy-medium", "de_DE-thorsten-medium"
 /// </summary>
 internal sealed class PiperVoiceDownloader
 {
+    /// <summary>
+    /// 2026-10-30 時点に固定する。以後の main は voice の再学習で複数文字の音素（"aɪ" など）を使うようになり、
+    /// 取得する piper（PiperBinaryDownloader.DefaultPiperVersion）が異常終了するため、piper を替えるまで更新しない。
+    /// </summary>
     private const string HuggingFaceUrlTemplate =
-        "https://huggingface.co/rhasspy/piper-voices/resolve/main/{0}";
+        "https://huggingface.co/rhasspy/piper-voices/resolve/b4e358ffcb232591bf73a540e70f7de528e4174a/{0}";
 
     private readonly HttpClient _httpClient;
 
@@ -57,18 +61,17 @@ internal sealed class PiperVoiceDownloader
         // 例: en/en_US/amy/medium/en_US-amy-medium.onnx
         string hfBase = BuildHuggingFaceVoicePath(voiceName, lang, quality);
 
-        if (!File.Exists(onnxPath))
+        // 片方だけ残っていても、版の違う組み合わせにならないよう両方を取り直す。
+        // 途中で失敗しても次回また取り直せるよう、欠けているファイルを最後に置く。
+        string[] fileNames = File.Exists(onnxPath) || !File.Exists(jsonPath)
+            ? [onnxFileName, jsonFileName]
+            : [jsonFileName, onnxFileName];
+        foreach (string fileName in fileNames)
         {
             await DownloadOneAsync(
-                string.Format(System.Globalization.CultureInfo.InvariantCulture, HuggingFaceUrlTemplate, $"{hfBase}/{onnxFileName}"),
-                onnxPath, $"Voice {voiceName} (.onnx)", progress, cancellationToken);
-        }
-
-        if (!File.Exists(jsonPath))
-        {
-            await DownloadOneAsync(
-                string.Format(System.Globalization.CultureInfo.InvariantCulture, HuggingFaceUrlTemplate, $"{hfBase}/{jsonFileName}"),
-                jsonPath, $"Voice {voiceName} (.onnx.json)", progress, cancellationToken);
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, HuggingFaceUrlTemplate, $"{hfBase}/{fileName}"),
+                fileName == onnxFileName ? onnxPath : jsonPath,
+                $"Voice {voiceName} ({(fileName == onnxFileName ? ".onnx" : ".onnx.json")})", progress, cancellationToken);
         }
 
         return onnxPath;
@@ -139,7 +142,7 @@ internal sealed class PiperVoiceDownloader
     {
         // 例: en_US-amy-medium → en/en_US/amy/medium
         // 言語コード短縮 (en_US → en)
-        string shortLang = language.Length >= 2 ? language[..2] : language;
+        string shortLang = language.Split('_')[0];
 
         // voice 名から locale と quality を除いた部分が voice 個体名
         // "en_US-amy-medium" → "amy"
@@ -150,27 +153,9 @@ internal sealed class PiperVoiceDownloader
         return $"{shortLang}/{language}/{speakerName}/{quality}";
     }
 
-    private async Task DownloadOneAsync(
+    private Task DownloadOneAsync(
         string url, string targetPath, string label,
         IProgress<DownloadProgress>? progress, CancellationToken cancellationToken)
-    {
-        string tmpPath = targetPath + ".tmp";
-
-        try
-        {
-            await HttpFileDownloader.DownloadAsync(
-                _httpClient, url, tmpPath, progress, $"{label} ダウンロード中...", cancellationToken);
-
-            // アトミックリネーム（File.Delete→File.Move の TOCTOU を避ける）
-            File.Move(tmpPath, targetPath, overwrite: true);
-        }
-        catch
-        {
-            if (File.Exists(tmpPath))
-            {
-                try { File.Delete(tmpPath); } catch { /* ignore */ }
-            }
-            throw;
-        }
-    }
+        => HttpFileDownloader.DownloadAtomicallyAsync(
+            _httpClient, url, targetPath, progress, $"{label} ダウンロード中...", cancellationToken);
 }

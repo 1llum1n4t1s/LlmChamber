@@ -16,7 +16,7 @@ public sealed class VideoAnalysisOptions
 {
     /// <summary>
     /// フレーム抽出間隔（秒）。デフォルトは1秒に1フレーム。
-    /// 値が小さいほど解析対象が増え、コストも増える。
+    /// 値が小さいほど解析対象が増え、コストも増える。0.001 未満は指定できない。
     /// </summary>
     public double FrameIntervalSeconds { get; set; } = 1.0;
 
@@ -37,7 +37,7 @@ public sealed class VideoAnalysisOptions
     public string FramePromptTemplate { get; set; }
         = "この画像を説明してください。動画の {timestamp} 時点のフレーム ({frame_index}枚目) です。";
 
-    /// <summary>抽出フレームの最大幅（ピクセル）。0なら元解像度。</summary>
+    /// <summary>抽出フレームの最大幅（ピクセル）。元の幅がこれ以下なら拡大しない。0なら元解像度。</summary>
     public int MaxFrameWidth { get; set; } = 1280;
 
     /// <summary>抽出フレームの形式（jpg / png）。</summary>
