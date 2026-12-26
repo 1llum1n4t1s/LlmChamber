@@ -61,12 +61,18 @@ internal sealed class LocalLlm : ILocalLlm
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        if (_initialized && _processManager.IsRunning) return;
+        if (IsReady)
+        {
+            // Runtime 側が再起動した直後でも、接続先が旧ポートのままにならないようにする。
+            _apiClient.SetBaseUrl(_processManager.BaseUrl);
+            return;
+        }
 
         await _initLock.WaitAsync(cancellationToken);
         try
         {
-            if (_initialized && _processManager.IsRunning) return;
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (IsReady) return;
 
             // 1. ランタイムを確保
             var runtimeProgress = new Progress<DownloadProgress>(p =>
@@ -157,13 +163,7 @@ internal sealed class LocalLlm : ILocalLlm
         return await _apiClient.GetEmbeddingAsync(model, text, cancellationToken);
     }
 
-    private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
-    {
-        if (!_initialized || !_processManager.IsRunning)
-        {
-            await InitializeAsync(cancellationToken);
-        }
-    }
+    private Task EnsureInitializedAsync(CancellationToken cancellationToken) => InitializeAsync(cancellationToken);
 
     private static InferenceOptions? MergeOptions(InferenceOptions? userOptions, string model)
     {
@@ -268,7 +268,6 @@ internal sealed class LocalLlm : ILocalLlm
         {
             if (_ownsDownloadHttpClient) _downloadHttpClient.Dispose();
             _ownedApiHttpClient?.Dispose();
-            _initLock.Dispose();
         }
     }
 
@@ -305,6 +304,5 @@ internal sealed class LocalLlm : ILocalLlm
         _processManager.Dispose();
         if (_ownsDownloadHttpClient) _downloadHttpClient.Dispose();
         _ownedApiHttpClient?.Dispose();
-        _initLock.Dispose();
     }
 }

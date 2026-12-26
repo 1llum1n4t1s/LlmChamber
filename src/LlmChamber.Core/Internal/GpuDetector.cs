@@ -2,11 +2,11 @@ using System.Diagnostics;
 
 namespace LlmChamber.Internal;
 
-/// <summary>GPU/NPUの検出情報。</summary>
-internal sealed record GpuInfo(string Vendor, string Name, long? VramBytes, bool HasNpu);
+/// <summary>GPUの検出情報。</summary>
+internal sealed record GpuInfo(string Vendor, string Name);
 
 /// <summary>
-/// GPU/NPUの自動検出。
+/// GPUの自動検出。
 /// 検出結果に基づいて推奨RuntimeVariantを返す。
 /// </summary>
 internal static class GpuDetector
@@ -19,8 +19,13 @@ internal static class GpuDetector
         OsPlatform os,
         Func<string, string, string> commandRunner)
     {
-        // RuntimeVariantの選択にNPU情報は使わないため、高コストなNPU列挙は行わない。
-        var gpu = DetectGpu(os, includeNpu: false, commandRunner);
+        // Windows の軽量構成は Vulkan で各社の GPU を利用できるため、GPU の種類で大容量のライブラリを選び分けない。
+        if (os == OsPlatform.Windows)
+        {
+            return RuntimeVariant.CpuOnly;
+        }
+
+        var gpu = DetectGpu(os, commandRunner);
         if (gpu is null)
         {
             return RuntimeVariant.CpuOnly;
@@ -36,51 +41,37 @@ internal static class GpuDetector
         };
     }
 
-    /// <summary>GPUハードウェア情報を検出する。</summary>
-    public static GpuInfo? DetectGpu()
-        => DetectGpu(PlatformInfo.GetCurrentOs(), includeNpu: true, RunCommand);
-
+    /// <summary>GPUハードウェア情報を検出する（Windows は検出しない）。</summary>
     internal static GpuInfo? DetectGpu(
         OsPlatform os,
-        bool includeNpu,
         Func<string, string, string> commandRunner)
     {
         return os switch
         {
-            OsPlatform.Windows => DetectGpuWindows(includeNpu, commandRunner),
             OsPlatform.Linux => DetectGpuLinux(commandRunner),
             OsPlatform.MacOS => DetectGpuMacOs(commandRunner),
             _ => null,
         };
     }
 
-    private static GpuInfo? DetectGpuWindows(
-        bool includeNpu,
-        Func<string, string, string> commandRunner)
+    private static GpuInfo? DetectGpuLinux(Func<string, string, string> commandRunner)
     {
-        // PowerShell CIM (Get-CimInstance) を使用。wmic.exeはWin11で廃止済み。
-        string output = commandRunner("powershell", "-NoProfile -Command \"Get-CimInstance Win32_VideoController | Select-Object AdapterCompatibility,AdapterRAM,Name | ConvertTo-Csv -NoTypeInformation\"");
-        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        // 詳細情報を求める経路でのみ、全PnPデバイスを1回列挙する。
-        bool hasNpu = includeNpu && DetectNpu(commandRunner);
+        string output = commandRunner("lspci", "-nn");
         GpuInfo? firstGpu = null;
-
-        foreach (string line in lines.Skip(1)) // CSVヘッダーをスキップ
+        foreach (string line in output.Split('\n'))
         {
-            // CSVパース（引用符あり）
-            string[] parts = ParseCsvLine(line);
-            if (parts.Length < 3) continue;
+            if (!line.Contains("VGA", StringComparison.OrdinalIgnoreCase) &&
+                !line.Contains("3D controller", StringComparison.OrdinalIgnoreCase) &&
+                !line.Contains("Display controller", StringComparison.OrdinalIgnoreCase))
+                continue;
 
-            string vendor = parts[0].Trim('"', ' ');
-            long.TryParse(parts[1].Trim('"', ' '), out long vram);
-            string name = parts[2].Trim('"', ' ');
+            string vendor = line.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ? "NVIDIA" :
+                            line.Contains("AMD", StringComparison.OrdinalIgnoreCase) ? "AMD" :
+                            line.Contains("Intel", StringComparison.OrdinalIgnoreCase) ? "Intel" : "Unknown";
 
-            if (string.IsNullOrEmpty(vendor)) continue;
+            var gpuInfo = new GpuInfo(vendor, line.Trim());
 
-            var gpuInfo = new GpuInfo(vendor, name, vram > 0 ? vram : null, hasNpu);
-
-            // 専用GPUを優先
+            // 専用GPUを優先（内蔵GPUやサーバー管理用のVGAが先に並ぶことがある）
             if (IsDiscreteGpu(vendor))
                 return gpuInfo;
 
@@ -90,75 +81,6 @@ internal static class GpuDetector
         return firstGpu;
     }
 
-    private static string[] ParseCsvLine(string line)
-    {
-        var result = new List<string>();
-        var field = new System.Text.StringBuilder();
-        bool inQuote = false;
-
-        for (int i = 0; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (inQuote)
-            {
-                if (c == '"')
-                {
-                    // RFC 4180: "" はエスケープされた " として扱う
-                    if (i + 1 < line.Length && line[i + 1] == '"')
-                    {
-                        field.Append('"');
-                        i++; // 次の " をスキップ
-                    }
-                    else
-                    {
-                        inQuote = false;
-                    }
-                }
-                else
-                {
-                    field.Append(c);
-                }
-            }
-            else
-            {
-                if (c == '"')
-                {
-                    inQuote = true;
-                }
-                else if (c == ',')
-                {
-                    result.Add(field.ToString());
-                    field.Clear();
-                }
-                else
-                {
-                    field.Append(c);
-                }
-            }
-        }
-        result.Add(field.ToString());
-        return result.ToArray();
-    }
-
-    private static GpuInfo? DetectGpuLinux(Func<string, string, string> commandRunner)
-    {
-        string output = commandRunner("lspci", "-nn");
-        foreach (string line in output.Split('\n'))
-        {
-            if (!line.Contains("VGA", StringComparison.OrdinalIgnoreCase) &&
-                !line.Contains("3D controller", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string vendor = line.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ? "NVIDIA" :
-                            line.Contains("AMD", StringComparison.OrdinalIgnoreCase) ? "AMD" :
-                            line.Contains("Intel", StringComparison.OrdinalIgnoreCase) ? "Intel" : "Unknown";
-
-            return new GpuInfo(vendor, line.Trim(), null, false);
-        }
-
-        return null;
-    }
-
     private static GpuInfo? DetectGpuMacOs(Func<string, string, string> commandRunner)
     {
         // macOSはApple Silicon (Metal) を使用。バリアント選択は不要（単一バイナリ）。
@@ -166,17 +88,7 @@ internal static class GpuDetector
         bool isAppleSilicon = output.Contains("Apple", StringComparison.OrdinalIgnoreCase);
         return new GpuInfo(
             isAppleSilicon ? "Apple" : "Intel",
-            output.Trim(),
-            null,
-            isAppleSilicon); // Apple SiliconのNeural EngineをNPUとして検出
-    }
-
-    private static bool DetectNpu(Func<string, string, string> commandRunner)
-    {
-        // Windows NPU検出: PowerShell CIM使用（wmic廃止対応）
-        string output = commandRunner("powershell", "-NoProfile -Command \"Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match 'NPU|Neural' } | Select-Object -ExpandProperty Name\"");
-        return output.Contains("NPU", StringComparison.OrdinalIgnoreCase) ||
-               output.Contains("Neural", StringComparison.OrdinalIgnoreCase);
+            output.Trim());
     }
 
     private static bool IsDiscreteGpu(string vendor)

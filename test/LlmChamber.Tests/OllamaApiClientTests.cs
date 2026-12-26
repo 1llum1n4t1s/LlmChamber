@@ -173,26 +173,84 @@ public sealed class OllamaApiClientTests
         string value = new('X', 10 * 1024 * 1024);
 
         List<string> items = await ReadGenerateStreamAsync(
-            NdjsonContent($"{{\"response\":\"{value}\"}}"), TestContext.Current.CancellationToken);
+            NdjsonContent($"{{\"response\":\"{value}\",\"done\":true}}"), TestContext.Current.CancellationToken);
 
         Assert.Equal([value], items);
     }
 
     [Fact]
-    public async Task GenerateStreamAsync_EmptyStream_ReturnsNothing()
+    public async Task GenerateStreamAsync_TheFinalChunkWithoutText_ReturnsNothing()
     {
-        List<string> items = await ReadGenerateStreamAsync(NdjsonContent(""), TestContext.Current.CancellationToken);
+        List<string> items = await ReadGenerateStreamAsync(
+            NdjsonContent("{\"response\":\"\",\"done\":true}\n"), TestContext.Current.CancellationToken);
 
         Assert.Empty(items);
+    }
+
+    /// <summary>完了通知（done）の前に終わった応答は、途中で切れたものとして失敗にする。</summary>
+    [Theory]
+    [InlineData("generate", "")]
+    [InlineData("generate", "{\"response\":\"partial\",\"done\":false}\n")]
+    [InlineData("chat", "{\"message\":{\"role\":\"assistant\",\"content\":\"partial\"},\"done\":false}\n")]
+    public async Task StreamingApi_EndsBeforeDone_ThrowsOllamaApiException(string api, string body)
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = NdjsonContent(body) });
+        using var httpClient = CreateHttpClient(handler);
+
+        await Assert.ThrowsAsync<OllamaApiException>(() => DrainStreamingApiAsync(new OllamaApiClient(httpClient), api));
+    }
+
+    private sealed class NeverRespondingHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        }
+    }
+
+    [Fact]
+    public async Task ApiRequests_WhenTheHttpClientTimesOut_ThrowOllamaApiException()
+    {
+        using var httpClient = new HttpClient(new NeverRespondingHandler())
+        {
+            BaseAddress = new Uri("http://localhost:1"),
+            Timeout = TimeSpan.FromMilliseconds(50),
+        };
+        var apiClient = new OllamaApiClient(httpClient);
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await Assert.ThrowsAsync<OllamaApiException>(() => apiClient.GetVersionAsync(token));
+        await Assert.ThrowsAsync<OllamaApiException>(() => apiClient.GetEmbeddingAsync("m", "text", token));
+        await Assert.ThrowsAsync<OllamaApiException>(() => apiClient.DeleteModelAsync("m", token));
+        await Assert.ThrowsAsync<OllamaApiException>(async () =>
+        {
+            await foreach (var _ in apiClient.PullModelAsync("m", token)) { }
+        });
+    }
+
+    [Fact]
+    public async Task GetVersionAsync_AConnectionFailure_IsWrapped()
+    {
+        var failure = new HttpRequestException("refused");
+        using var httpClient = CreateHttpClient(new StubHandler(_ => throw failure));
+
+        var exception = await Assert.ThrowsAsync<OllamaApiException>(
+            () => new OllamaApiClient(httpClient).GetVersionAsync(TestContext.Current.CancellationToken));
+
+        Assert.Same(failure, exception.InnerException);
     }
 
     [Theory]
     [InlineData("{\"key\":\"value\"\n{\"incomplete\n")]
     [InlineData("{\"key\":\"value\",}\n")]
     [InlineData("}{}{not json at all}{{\n")]
-    public async Task GenerateStreamAsync_MalformedJson_ThrowsJsonException(string malformedNdjson)
+    public async Task GenerateStreamAsync_MalformedJson_ThrowsOllamaApiException(string malformedNdjson)
     {
-        await Assert.ThrowsAsync<JsonException>(() => ReadGenerateStreamAsync(NdjsonContent(malformedNdjson), TestContext.Current.CancellationToken));
+        var exception = await Assert.ThrowsAsync<OllamaApiException>(
+            () => ReadGenerateStreamAsync(NdjsonContent(malformedNdjson), TestContext.Current.CancellationToken));
+
+        Assert.IsAssignableFrom<JsonException>(exception.InnerException);
     }
 
     [Fact]

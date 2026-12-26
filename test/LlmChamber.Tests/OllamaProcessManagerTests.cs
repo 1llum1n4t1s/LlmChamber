@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using LlmChamber.Internal;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -381,7 +380,7 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
     {
         OllamaProcessManager manager = NewManager();
 
-        await Assert.ThrowsAnyAsync<Win32Exception>(
+        await Assert.ThrowsAsync<ProcessStartException>(
             () => manager.StartAsync(Path.Combine(_dir, "missing-ollama"), TestContext.Current.CancellationToken));
     }
 
@@ -389,7 +388,7 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
     public async Task StartAsync_WhenTheBinaryCannotBeStarted_IsNotRunning()
     {
         OllamaProcessManager manager = NewManager();
-        await Assert.ThrowsAnyAsync<Win32Exception>(
+        await Assert.ThrowsAsync<ProcessStartException>(
             () => manager.StartAsync(Path.Combine(_dir, "missing-ollama"), TestContext.Current.CancellationToken));
 
         Assert.False(manager.IsRunning);
@@ -399,13 +398,64 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
     public async Task StartAsync_AfterTheBinaryCouldNotBeStarted_CanStartAgain()
     {
         OllamaProcessManager manager = NewManager();
-        await Assert.ThrowsAnyAsync<Win32Exception>(
+        await Assert.ThrowsAsync<ProcessStartException>(
             () => manager.StartAsync(Path.Combine(_dir, "missing-ollama"), TestContext.Current.CancellationToken));
         ServeHealthy(manager, ignoredPort: manager.Port);
 
         await manager.StartAsync(FakeOllama.Serving(_dir), TestContext.Current.CancellationToken);
 
         Assert.True(manager.IsRunning);
+    }
+
+    // --- 起動待ちの間の停止と破棄 ---
+
+    [Fact]
+    public async Task IsRunning_BeforeTheHealthCheckPasses_IsFalse()
+    {
+        OllamaProcessManager manager = NewManager();
+        bool? isRunning = null;
+        Serve(manager, request =>
+        {
+            if (request > 0) return 200;
+            isRunning = manager.IsRunning;
+            return 503;
+        });
+
+        await manager.StartAsync(FakeOllama.Serving(_dir), TestContext.Current.CancellationToken);
+
+        Assert.False(isRunning);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenDisposedWhileWaiting_ThrowsObjectDisposed()
+    {
+        OllamaProcessManager manager = NewManager();
+        Serve(manager, _ =>
+        {
+            manager.Dispose();
+            return 503;
+        });
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(
+            () => manager.StartAsync(FakeOllama.Serving(_dir), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenStoppedWhileWaiting_ThrowsAndIsNotRunning()
+    {
+        OllamaProcessManager manager = NewManager();
+        Task stop = Task.CompletedTask;
+        Serve(manager, _ =>
+        {
+            stop = manager.StopAsync();
+            return 200;
+        });
+
+        await Assert.ThrowsAsync<ProcessStartException>(
+            () => manager.StartAsync(FakeOllama.Serving(_dir), TestContext.Current.CancellationToken));
+        await stop;
+
+        Assert.False(manager.IsRunning);
     }
 
     // --- 停止と破棄 ---
@@ -533,5 +583,15 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
 
         await Assert.ThrowsAsync<ObjectDisposedException>(
             () => manager.StartAsync(FakeOllama.Serving(_dir), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenTheModelDirectoryCannotBeCreated_ThrowsProcessStartException()
+    {
+        string blocked = Path.Combine(_dir, "models");
+        await File.WriteAllTextAsync(blocked, "file", TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<ProcessStartException>(() =>
+            NewManager(sharedModelDirectory: blocked).StartAsync("ollama", TestContext.Current.CancellationToken));
     }
 }

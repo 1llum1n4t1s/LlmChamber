@@ -57,16 +57,20 @@ internal sealed class OllamaApiClient
             Options = OllamaOptions.FromInferenceOptions(options),
             Images = FilterImages(images),
         };
+        bool completed = false;
 
         await foreach (var chunk in PostStreamAsync<GenerateRequest, GenerateResponse>(
             "/api/generate", request, OllamaJsonContext.Instance.GenerateRequest,
             OllamaJsonContext.Instance.GenerateResponse, cancellationToken))
         {
+            completed |= chunk.Done;
             if (!string.IsNullOrEmpty(chunk.Response))
             {
                 yield return chunk.Response;
             }
         }
+
+        ThrowIfIncomplete(completed);
     }
 
     /// <summary>テキスト生成（一括）。</summary>
@@ -128,16 +132,20 @@ internal sealed class OllamaApiClient
             Stream = true,
             Options = OllamaOptions.FromInferenceOptions(options),
         };
+        bool completed = false;
 
         await foreach (var chunk in PostStreamAsync<ChatRequest, ChatResponse>(
             "/api/chat", request, OllamaJsonContext.Instance.ChatRequest,
             OllamaJsonContext.Instance.ChatResponse, cancellationToken))
         {
+            completed |= chunk.Done;
             if (chunk.Message?.Content is { Length: > 0 } content)
             {
                 yield return content;
             }
         }
+
+        ThrowIfIncomplete(completed);
     }
 
     /// <summary>チャット（一括）。</summary>
@@ -217,8 +225,39 @@ internal sealed class OllamaApiClient
         {
             Content = JsonContent.Create(deleteRequest, OllamaJsonContext.Instance.DeleteRequest),
         };
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        await ThrowIfHttpErrorAsync(response, cancellationToken);
+        await TranslateErrorsAsync(async () =>
+        {
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            await ThrowIfHttpErrorAsync(response, cancellationToken);
+            return true;
+        });
+    }
+
+    private static void ThrowIfIncomplete(bool completed)
+    {
+        if (!completed)
+        {
+            throw new OllamaApiException(
+                "Ollama APIの応答ストリームが完了通知の前に終了しました。",
+                statusCode: 200);
+        }
+    }
+
+    /// <summary>通信・応答解析の失敗と HttpClient の時間切れを OllamaApiException に変換する。キャンセルはそのまま伝播する。</summary>
+    private static async Task<T> TranslateErrorsAsync<T>(Func<Task<T>> operation)
+    {
+        try
+        {
+            return await operation();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException { InnerException: TimeoutException })
+        {
+            throw new OllamaApiException($"Ollama APIとの通信に失敗しました: {ex.Message}", null, null, ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new OllamaApiException($"Ollama APIの応答を解析できませんでした: {ex.Message}", null, null, ex);
+        }
     }
 
     private async IAsyncEnumerable<TResponse> PostStreamAsync<TRequest, TResponse>(
@@ -231,9 +270,23 @@ internal sealed class OllamaApiClient
         {
             Content = JsonContent.Create(request, requestTypeInfo),
         };
-        using var httpResponse = await _httpClient.SendAsync(httpRequest,
-            HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var httpResponse = await TranslateErrorsAsync(() => _httpClient.SendAsync(httpRequest,
+            HttpCompletionOption.ResponseHeadersRead, cancellationToken));
 
+        await using var items = ReadItemsAsync(httpResponse, responseTypeInfo, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+        while (await TranslateErrorsAsync(() => items.MoveNextAsync().AsTask()))
+        {
+            yield return items.Current;
+        }
+    }
+
+    private static async IAsyncEnumerable<TResponse> ReadItemsAsync<TResponse>(
+        HttpResponseMessage httpResponse,
+        JsonTypeInfo<TResponse> responseTypeInfo,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+        where TResponse : IOllamaApiResponse
+    {
         await ThrowIfHttpErrorAsync(httpResponse, cancellationToken);
 
         await using var stream = await httpResponse.Content.ReadAsStreamAsync(cancellationToken);
@@ -263,18 +316,14 @@ internal sealed class OllamaApiClient
         };
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(TimeSpan.FromMinutes(30)); // 非ストリーミングは最大30分
-        using var httpResponse = await _httpClient.SendAsync(
-            httpRequest, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-
-        await ThrowIfHttpErrorAsync(httpResponse, cts.Token);
-
-        string body = await httpResponse.Content.ReadAsStringAsync(cts.Token);
-        TResponse? response = JsonSerializer.Deserialize(body, responseTypeInfo);
-        if (response is null)
-            throw new OllamaApiException("Ollama APIからの応答が空です。", (int)httpResponse.StatusCode, body);
-
-        ThrowIfApiError(response, (int)httpResponse.StatusCode, body);
-        return response;
+        try
+        {
+            return await SendJsonAsync(httpRequest, responseTypeInfo, cts.Token);
+        }
+        catch (OperationCanceledException ex) when (cts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new OllamaApiException("Ollama APIの応答が上限の30分以内に完了しませんでした。", null, null, ex);
+        }
     }
 
     private async Task<TResponse> GetJsonAsync<TResponse>(
@@ -284,19 +333,29 @@ internal sealed class OllamaApiClient
         where TResponse : IOllamaApiResponse
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, CreateRequestUri(endpoint));
-        using var response = await _httpClient.SendAsync(
-            request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-        await ThrowIfHttpErrorAsync(response, cancellationToken);
-
-        string body = await response.Content.ReadAsStringAsync(cancellationToken);
-        TResponse? value = JsonSerializer.Deserialize(body, responseTypeInfo);
-        if (value is null)
-            throw new OllamaApiException("Ollama APIからの応答が空です。", (int)response.StatusCode, body);
-
-        ThrowIfApiError(value, (int)response.StatusCode, body);
-        return value;
+        return await SendJsonAsync(request, responseTypeInfo, cancellationToken);
     }
+
+    private Task<TResponse> SendJsonAsync<TResponse>(
+        HttpRequestMessage request,
+        JsonTypeInfo<TResponse> responseTypeInfo,
+        CancellationToken cancellationToken)
+        where TResponse : IOllamaApiResponse
+        => TranslateErrorsAsync(async () =>
+        {
+            using var response = await _httpClient.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+            await ThrowIfHttpErrorAsync(response, cancellationToken);
+
+            string body = await response.Content.ReadAsStringAsync(cancellationToken);
+            TResponse? value = JsonSerializer.Deserialize(body, responseTypeInfo);
+            if (value is null)
+                throw new OllamaApiException("Ollama APIからの応答が空です。", (int)response.StatusCode, body);
+
+            ThrowIfApiError(value, (int)response.StatusCode, body);
+            return value;
+        });
 
     private Uri CreateRequestUri(string endpoint)
     {

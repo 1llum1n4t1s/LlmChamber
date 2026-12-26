@@ -23,7 +23,7 @@ public static class LlmChamberFactory
         // APIの接続先はOllamaApiClientが絶対URIへ解決し、HttpClient.BaseAddressは変更しない。
         // Timeout = InfiniteTimeSpan: 大きなバイナリ/モデルDLや長時間推論は CancellationToken で制御する
         var downloadHttpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var apiHttpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var apiHttpClient = LocalHttpClient.Create();
 
         var downloader = new OllamaDownloader(downloadHttpClient);
         var wrappedOptions = Options.Create(options);

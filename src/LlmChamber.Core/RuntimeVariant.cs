@@ -2,19 +2,24 @@ namespace LlmChamber;
 
 /// <summary>
 /// Ollamaランタイムバイナリのバリアント。
-/// GPU/NPUの種類に応じて最適なバイナリを選択する。
+/// 同梱するGPUライブラリの違いを表す。
 /// </summary>
 public enum RuntimeVariant
 {
-    /// <summary>自動検出: GPU/NPUを検出して最適なバイナリを選択</summary>
+    /// <summary>
+    /// 自動選択。Windows は CpuOnly と同じ軽量構成、Linux は GPU を検出して選択する。
+    /// </summary>
     Auto = 0,
 
-    /// <summary>CUDA対応フルバイナリ（Nvidia GPU向け、~1.9GB Win x64）</summary>
+    /// <summary>CUDA対応フルバイナリ（Nvidia GPUの性能を優先する場合。Win x64 の取得は約1.8GB）</summary>
     Full,
 
-    /// <summary>AMD ROCm対応バイナリ（AMD GPU向け、~331MB Win x64）</summary>
+    /// <summary>AMD ROCm対応バイナリ（ROCm対応のAMD GPU向け。Win x64 の取得は約380MB）</summary>
     Rocm,
 
-    /// <summary>CPU-only（GPUなし環境向け）</summary>
+    /// <summary>
+    /// CUDA / ROCm を含まない軽量構成（Win x64 の取得は約38MB）。GPUの無効化ではなく、
+    /// Windows では対応する専用GPUを Vulkan で利用する。Linux の配布物は Full と同じ。
+    /// </summary>
     CpuOnly,
 }

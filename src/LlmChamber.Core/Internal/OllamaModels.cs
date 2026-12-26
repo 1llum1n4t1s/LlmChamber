@@ -11,7 +11,7 @@ internal static class OllamaModels
             OllamaTag = "gemma4:e2b",
             DisplayName = "Gemma 4 E2B",
             Family = "Gemma 4",
-            ApproximateDownloadSize = 3L * 1024 * 1024 * 1024, // ~3GB
+            ApproximateDownloadSize = 4_600_000_000L, // ~4.6GB
             RecommendedMinRam = 5L * 1024 * 1024 * 1024, // 5GB
             DefaultInferenceOptions = new InferenceOptions
             {
@@ -19,7 +19,7 @@ internal static class OllamaModels
                 TopP = 0.95f,
                 TopK = 64,
             },
-            Description = "最軽量のエッジモデル。CPU推論に最適。マルチモーダル対応。",
+            Description = "軽量なエッジモデル。CPU推論に最適。マルチモーダル対応。",
         },
         new ModelPreset
         {
@@ -27,7 +27,7 @@ internal static class OllamaModels
             OllamaTag = "gemma4:e4b",
             DisplayName = "Gemma 4 E4B",
             Family = "Gemma 4",
-            ApproximateDownloadSize = 5L * 1024 * 1024 * 1024, // ~5GB
+            ApproximateDownloadSize = 6_600_000_000L, // ~6.6GB
             RecommendedMinRam = 8L * 1024 * 1024 * 1024, // 8GB
             DefaultInferenceOptions = new InferenceOptions
             {
@@ -59,7 +59,7 @@ internal static class OllamaModels
             OllamaTag = "phi4-mini",
             DisplayName = "Phi-4 Mini",
             Family = "Phi-4",
-            ApproximateDownloadSize = 3L * 1024 * 1024 * 1024, // ~3GB
+            ApproximateDownloadSize = 2_500_000_000L, // ~2.5GB
             RecommendedMinRam = 6L * 1024 * 1024 * 1024, // 6GB
             DefaultInferenceOptions = new InferenceOptions
             {
@@ -76,7 +76,7 @@ internal static class OllamaModels
             OllamaTag = "gemma3:4b",
             DisplayName = "Gemma 3 4B (Vision)",
             Family = "Gemma 3",
-            ApproximateDownloadSize = 3L * 1024 * 1024 * 1024, // ~3GB
+            ApproximateDownloadSize = 3_400_000_000L, // ~3.4GB
             RecommendedMinRam = 6L * 1024 * 1024 * 1024, // 6GB
             DefaultInferenceOptions = new InferenceOptions
             {
@@ -92,7 +92,7 @@ internal static class OllamaModels
             OllamaTag = "qwen2.5vl:3b",
             DisplayName = "Qwen 2.5 VL 3B (Vision)",
             Family = "Qwen 2.5 VL",
-            ApproximateDownloadSize = 3L * 1024 * 1024 * 1024, // ~3GB
+            ApproximateDownloadSize = 3_200_000_000L, // ~3.2GB
             RecommendedMinRam = 6L * 1024 * 1024 * 1024, // 6GB
             DefaultInferenceOptions = new InferenceOptions
             {
@@ -108,7 +108,7 @@ internal static class OllamaModels
             OllamaTag = "llava:7b",
             DisplayName = "LLaVA 7B (Vision)",
             Family = "LLaVA",
-            ApproximateDownloadSize = 4L * 1024 * 1024 * 1024, // ~4GB
+            ApproximateDownloadSize = 4_700_000_000L, // ~4.7GB
             RecommendedMinRam = 8L * 1024 * 1024 * 1024, // 8GB
             DefaultInferenceOptions = new InferenceOptions
             {

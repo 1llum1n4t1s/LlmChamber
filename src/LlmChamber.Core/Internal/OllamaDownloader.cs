@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
@@ -12,7 +11,7 @@ namespace LlmChamber.Internal;
 /// </summary>
 internal sealed class OllamaDownloader
 {
-    internal const string DefaultOllamaVersion = "0.40.19";
+    internal const string DefaultOllamaVersion = "0.40.26";
     private const string GithubReleaseUrlTemplate = "https://github.com/ollama/ollama/releases/download/v{0}/{1}";
 
     private readonly HttpClient _httpClient;
@@ -47,43 +46,61 @@ internal sealed class OllamaDownloader
         }
 
         string runtimeDir = Path.Combine(targetDirectory, "runtime");
-        Directory.CreateDirectory(runtimeDir);
-
-        if (variant == RuntimeVariant.Rocm && os != OsPlatform.MacOS)
+        try
         {
-            // ROCm: Full版（ollama本体）+ ROCm追加DLLの2段階ダウンロード
-            // Windows/LinuxのROCmアーカイブにはollama本体が含まれないため、まずFull版で取得する
-            // macOSではROCm非対応のため通常のダウンロードにフォールバック
-            await DownloadAndExtractToRuntimeAsync(
-                targetDirectory, runtimeDir, os, arch, RuntimeVariant.Full, version,
-                progress, cancellationToken, "ベースランタイム (Full)");
-            await DownloadAndExtractToRuntimeAsync(
-                targetDirectory, runtimeDir, os, arch, RuntimeVariant.Rocm, version,
-                progress, cancellationToken, "ROCmライブラリ");
+            Directory.CreateDirectory(runtimeDir);
+            // 大きな取得を始める前に確かめる（配備の直前にも確かめ直す）。
+            ThrowIfInUse(binaryPath);
         }
-        else
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            await DownloadAndExtractToRuntimeAsync(
-                targetDirectory, runtimeDir, os, arch, variant, version,
-                progress, cancellationToken);
+            throw DeployFailure(ex);
         }
 
-        // バージョンマーカー書き込み（バージョン:バリアント）
-        string versionMarkerPath = Path.Combine(targetDirectory, ".version");
-        await File.WriteAllTextAsync(versionMarkerPath, $"{version}:{variant}", cancellationToken);
+        // 取得と展開をすべて終えてから配備し、途中の失敗やキャンセルでは既存の配備に触れない。
+        string uniqueId = Guid.NewGuid().ToString("N")[..8];
+        string baseDir = Path.Combine(targetDirectory, $"extract.{uniqueId}");
+        string rocmDir = Path.Combine(targetDirectory, $"extract-rocm.{uniqueId}");
+        try
+        {
+            if (variant == RuntimeVariant.Rocm && os != OsPlatform.MacOS && arch == CpuArchitecture.X64)
+            {
+                // ROCm: ollama本体 + ROCm追加ライブラリの2段階ダウンロード
+                // Windows/LinuxのROCmアーカイブにはollama本体が含まれないため、本体も取得する（CUDAは不要）
+                // macOSとArm64にはROCmの配布物が無いため通常のダウンロードにフォールバック
+                await DownloadAndExtractAsync(
+                    targetDirectory, baseDir, os, arch, RuntimeVariant.CpuOnly, version,
+                    progress, cancellationToken, "ベースランタイム");
+                await DownloadAndExtractAsync(
+                    targetDirectory, rocmDir, os, arch, RuntimeVariant.Rocm, version,
+                    progress, cancellationToken, "ROCmライブラリ");
+            }
+            else
+            {
+                await DownloadAndExtractAsync(
+                    targetDirectory, baseDir, os, arch,
+                    variant == RuntimeVariant.Rocm ? RuntimeVariant.Full : variant, version,
+                    progress, cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            Deploy(targetDirectory, runtimeDir, baseDir, rocmDir, uniqueId, os, $"{version}:{variant}");
+        }
+        finally
+        {
+            TemporaryFiles.TryDeleteDirectory(baseDir);
+            TemporaryFiles.TryDeleteDirectory(rocmDir);
+        }
 
         progress?.Report(new DownloadProgress(0, null, 100, "インストール完了"));
 
         return binaryPath;
     }
 
-    /// <summary>
-    /// 指定バリアントのアーカイブをダウンロード・展開し、runtimeDirにコピーする。
-    /// ROCmの2段階ダウンロードで共通化するためのヘルパー。
-    /// </summary>
-    private async Task DownloadAndExtractToRuntimeAsync(
+    /// <summary>指定バリアントのアーカイブをダウンロードし、extractDir に展開する。</summary>
+    private async Task DownloadAndExtractAsync(
         string targetDirectory,
-        string runtimeDir,
+        string extractDir,
         OsPlatform os,
         CpuArchitecture arch,
         RuntimeVariant variant,
@@ -99,17 +116,20 @@ internal sealed class OllamaDownloader
         progress?.Report(new DownloadProgress(0, null, null, $"ダウンロード開始: {label}"));
 
         var (_, archiveExt) = PlatformInfo.GetOllamaBinaryInfo(os, arch, variant);
-        string uniqueId = Guid.NewGuid().ToString("N")[..8];
-        string tmpDownloadPath = Path.Combine(targetDirectory, $"download.{uniqueId}{archiveExt}");
-        string tmpExtractDir = Path.Combine(targetDirectory, $"extract.{uniqueId}");
+        if (variant == RuntimeVariant.CpuOnly && archiveExt == ".zip" &&
+            await TryDownloadWithoutCudaAsync(downloadUrl, extractDir, progress, cancellationToken))
+        {
+            return;
+        }
 
+        string archivePath = Path.Combine(targetDirectory, $"download.{Guid.NewGuid().ToString("N")[..8]}{archiveExt}");
         try
         {
             // ダウンロード
             try
             {
                 await HttpFileDownloader.DownloadAsync(
-                    _httpClient, downloadUrl, tmpDownloadPath, progress, "ダウンロード中...", cancellationToken);
+                    _httpClient, downloadUrl, archivePath, progress, "ダウンロード中...", cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not RuntimeInstallException)
             {
@@ -122,28 +142,124 @@ internal sealed class OllamaDownloader
             progress?.Report(new DownloadProgress(0, null, null, $"展開中: {label}"));
             try
             {
-                await ExtractAsync(tmpDownloadPath, tmpExtractDir, os, cancellationToken);
+                await ExtractAsync(archivePath, extractDir, os, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not RuntimeInstallException)
             {
                 throw new RuntimeInstallException(
                     $"アーカイブの展開に失敗しました: {ex.Message}",
-                    ex, archivePath: tmpDownloadPath);
+                    ex, archivePath: archivePath);
             }
-
-            // バイナリをランタイムディレクトリに移動（上書きマージ）
-            string executableName = PlatformInfo.GetOllamaExecutableName(os);
-            MoveExtractedBinary(tmpExtractDir, runtimeDir, executableName, os);
         }
         finally
         {
-            // 一時ファイルの削除
-            if (File.Exists(tmpDownloadPath)) File.Delete(tmpDownloadPath);
-            if (Directory.Exists(tmpExtractDir)) Directory.Delete(tmpExtractDir, recursive: true);
+            TemporaryFiles.TryDeleteFile(archivePath);
         }
     }
 
-    /// <summary>バージョン+バリアントマーカーが一致するバイナリが存在すればパスを返す。</summary>
+    /// <summary>
+    /// zip の目次を先に読み、容量の大半を占める CUDA ライブラリを除いたファイルだけを取得・展開する。
+    /// サーバーが Range 要求に対応していなければ何もせず false を返す。
+    /// </summary>
+    private async Task<bool> TryDownloadWithoutCudaAsync(
+        string downloadUrl,
+        string extractDir,
+        IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using HttpRangeStream? stream = await HttpRangeStream.TryOpenAsync(_httpClient, downloadUrl, cancellationToken);
+            if (stream is null) return false;
+
+            await using ZipArchive archive = await ZipArchive.CreateAsync(
+                stream, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, cancellationToken);
+            var entries = archive.Entries
+                .Where(entry => entry.Name.Length > 0 && !IsCudaLibrary(entry.FullName))
+                .ToList();
+            long total = entries.Sum(entry => entry.CompressedLength);
+            long received = 0;
+            stream.BytesReceived = count =>
+            {
+                // エントリのヘッダーも含めて数えるため、合計を超えないようにする。
+                received = Math.Min(received + count, total);
+                progress?.Report(new DownloadProgress(
+                    received, total, (double)received / total * 100.0, "ダウンロード中..."));
+            };
+
+            string root = Path.GetFullPath(extractDir) + Path.DirectorySeparatorChar;
+            foreach (ZipArchiveEntry entry in entries)
+            {
+                string path = Path.GetFullPath(Path.Combine(root, entry.FullName));
+                if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException($"アーカイブに不正なパスが含まれています: {entry.FullName}");
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                await entry.ExtractToFileAsync(path, overwrite: true, cancellationToken);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new RuntimeInstallException(
+                $"Ollamaランタイムのダウンロードに失敗しました: {ex.Message}",
+                ex, downloadUrl: downloadUrl);
+        }
+    }
+
+    private static bool IsCudaLibrary(string entryName)
+        => entryName.Replace('\\', '/').StartsWith("lib/ollama/cuda_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>展開済みの本体と、あれば ROCm ライブラリを runtimeDir へ配備し、マーカーを書く。</summary>
+    private static void Deploy(
+        string targetDirectory, string runtimeDir, string baseDir, string rocmDir, string uniqueId, OsPlatform os, string marker)
+    {
+        string executableName = PlatformInfo.GetOllamaExecutableName(os);
+        string versionMarkerPath = Path.Combine(targetDirectory, ".version");
+        string oldLibraryDir = Path.Combine(targetDirectory, $"old.{uniqueId}");
+        try
+        {
+            // 使用中なら、既存の配備に触れる前に失敗させる。
+            ThrowIfInUse(Path.Combine(runtimeDir, executableName));
+
+            // 配備が途中で失敗したときに、古いマーカーで完了済みと判定させない。
+            File.Delete(versionMarkerPath);
+            // 別バージョンの GPU ライブラリが残ると、新しい本体がそれを読み込んでしまうため入れ替える。
+            string libraryDir = Path.Combine(runtimeDir, "lib", "ollama");
+            if (Directory.Exists(libraryDir)) Directory.Move(libraryDir, oldLibraryDir);
+
+            MoveExtractedBinary(baseDir, runtimeDir, executableName, os);
+            if (Directory.Exists(rocmDir)) MoveExtractedBinary(rocmDir, runtimeDir, executableName, os);
+
+            File.WriteAllText(versionMarkerPath, marker);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw DeployFailure(ex);
+        }
+        finally
+        {
+            TemporaryFiles.TryDeleteDirectory(oldLibraryDir);
+        }
+    }
+
+    /// <summary>実行ファイルが使用中なら IOException を投げる。</summary>
+    private static void ThrowIfInUse(string binaryPath)
+    {
+        if (!File.Exists(binaryPath)) return;
+        using var probe = new FileStream(binaryPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private static RuntimeInstallException DeployFailure(Exception ex)
+        => new($"Ollamaランタイムの配備に失敗しました（使用中の可能性があります）: {ex.Message}", ex);
+
+    /// <summary>
+    /// バージョン+バリアントマーカーが一致するバイナリが存在すればパスを返す。
+    /// CpuOnly の内容はどのバリアントにも含まれるため、CpuOnly の要求はバージョンだけで判定する。
+    /// </summary>
     public string? FindExistingBinary(string targetDirectory, string? version = null, RuntimeVariant? variant = null)
     {
         version ??= DefaultOllamaVersion;
@@ -154,11 +270,20 @@ internal sealed class OllamaDownloader
         if (!File.Exists(versionMarkerPath) || !File.Exists(binaryPath))
             return null;
 
-        string installedMarker = File.ReadAllText(versionMarkerPath).Trim();
-        string expectedMarker = variant.HasValue ? $"{version}:{variant.Value}" : version;
+        string installedMarker;
+        try
+        {
+            installedMarker = File.ReadAllText(versionMarkerPath).Trim();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new RuntimeInstallException($"バージョン情報を読み取れませんでした: {ex.Message}", ex);
+        }
 
-        // 旧形式（バージョンのみ）との後方互換性: バリアント指定なしならバージョン部分を完全一致比較
-        if (!variant.HasValue)
+        string expectedMarker = $"{version}:{variant}";
+
+        // 旧形式（バージョンのみ）との後方互換性: バージョン部分だけを完全一致比較
+        if (variant is null or RuntimeVariant.CpuOnly)
         {
             // "version:variant" 形式からバージョン部分を抽出して完全一致
             int colonIdx = installedMarker.IndexOf(':');
@@ -169,7 +294,7 @@ internal sealed class OllamaDownloader
         return installedMarker == expectedMarker ? binaryPath : null;
     }
 
-    private static async Task ExtractAsync(string archivePath, string extractDir, OsPlatform os, CancellationToken cancellationToken)
+    internal static async Task ExtractAsync(string archivePath, string extractDir, OsPlatform os, CancellationToken cancellationToken)
     {
         if (Directory.Exists(extractDir)) Directory.Delete(extractDir, recursive: true);
         Directory.CreateDirectory(extractDir);
@@ -188,14 +313,9 @@ internal sealed class OllamaDownloader
         }
         else if (archivePath.EndsWith(".tar.zst", StringComparison.OrdinalIgnoreCase))
         {
-            // .tar.zst — zstd圧縮。標準ライブラリにはzstdがないため外部コマンドで展開
-            cancellationToken.ThrowIfCancellationRequested();
-            var psi = CreateTarZstdStartInfo(archivePath, extractDir);
-            using var process = Process.Start(psi)
-                ?? throw new RuntimeInstallException(
-                    "tarプロセスの起動に失敗しました。",
-                    archivePath: archivePath);
-            await WaitForTarProcessAsync(process, archivePath, cancellationToken);
+            await using var fileStream = File.OpenRead(archivePath);
+            await using var zstdStream = new ZstandardStream(fileStream, CompressionMode.Decompress);
+            await TarFile.ExtractToDirectoryAsync(zstdStream, extractDir, overwriteFiles: true, cancellationToken);
         }
         else
         {
@@ -203,36 +323,6 @@ internal sealed class OllamaDownloader
                 $"未対応のアーカイブ形式: {archivePath}",
                 archivePath: archivePath);
         }
-    }
-
-    internal static ProcessStartInfo CreateTarZstdStartInfo(string archivePath, string extractDir)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = "tar",
-            UseShellExecute = false,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("--zstd");
-        psi.ArgumentList.Add("-xf");
-        psi.ArgumentList.Add(archivePath);
-        psi.ArgumentList.Add("-C");
-        psi.ArgumentList.Add(extractDir);
-        return psi;
-    }
-
-    internal static async Task WaitForTarProcessAsync(
-        Process process,
-        string archivePath,
-        CancellationToken cancellationToken)
-    {
-        await TarProcessWaiter.WaitAsync(
-            process,
-            (exitCode, error) => new RuntimeInstallException(
-                $"tar展開に失敗しました (exit {exitCode}): {error}",
-                archivePath: archivePath),
-            cancellationToken);
     }
 
     private static void MoveExtractedBinary(string extractDir, string runtimeDir, string executableName, OsPlatform os)
@@ -253,6 +343,15 @@ internal sealed class OllamaDownloader
         if (binaryParent is not null)
         {
             CopyDirectory(binaryParent, runtimeDir);
+
+            // Linux の配布物は bin/ollama と lib/ollama が並ぶ。Ollama は実行ファイルの隣の lib/ollama も探す。
+            string? packageRoot = Path.GetDirectoryName(binaryParent);
+            if (packageRoot is not null &&
+                Path.GetFileName(binaryParent) == "bin" &&
+                Directory.Exists(Path.Combine(packageRoot, "lib")))
+            {
+                CopyDirectory(Path.Combine(packageRoot, "lib"), Path.Combine(runtimeDir, "lib"));
+            }
         }
         else
         {

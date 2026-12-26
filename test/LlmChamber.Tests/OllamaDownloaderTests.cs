@@ -1,6 +1,8 @@
+using System.Formats.Tar;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using LlmChamber.Internal;
 using Xunit;
 
@@ -107,10 +109,14 @@ public sealed class OllamaDownloaderTests : IDisposable
         Assert.Equal(BinaryPath, NewDownloader().FindExistingBinary(_dir, Version, RuntimeVariant.Full));
     }
 
-    /// <summary>バリアントを指定した場合は「バージョン:バリアント」の完全一致だけを既存とみなす。</summary>
+    /// <summary>CpuOnly 以外は「バージョン:バリアント」の完全一致だけを既存とみなす。CpuOnly の内容は他のバリアントにも含まれるため、バージョンだけで判定する。</summary>
     [Theory]
     [InlineData("0.20.2:Full", RuntimeVariant.Full, true)]
     [InlineData("0.20.2:Full", RuntimeVariant.Rocm, false)]
+    [InlineData("0.20.2:CpuOnly", RuntimeVariant.Full, false)]
+    [InlineData("0.20.2:Full", RuntimeVariant.CpuOnly, true)]
+    [InlineData("0.20.2:Rocm", RuntimeVariant.CpuOnly, true)]
+    [InlineData("0.19.0:Full", RuntimeVariant.CpuOnly, false)]
     [InlineData("0.19.0:Full", RuntimeVariant.Full, false)]
     [InlineData("0.20.2", RuntimeVariant.Full, false)] // 旧形式（バリアントなし）は不一致
     [InlineData("", RuntimeVariant.Full, false)]
@@ -313,11 +319,11 @@ public sealed class OllamaDownloaderTests : IDisposable
     public async Task DownloadAsync_WithAnInstalledOtherVariant_Downloads()
     {
         RequireWindows();
-        WriteInstalled($"{Version}:Full");
+        WriteInstalled($"{Version}:CpuOnly");
         StubHandler handler = Serving(SimpleArchive);
 
         await NewDownloader(handler).DownloadAsync(
-            _dir, RuntimeVariant.CpuOnly, Version, cancellationToken: TestContext.Current.CancellationToken);
+            _dir, RuntimeVariant.Full, Version, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Single(handler.Requests);
     }
@@ -344,7 +350,8 @@ public sealed class OllamaDownloaderTests : IDisposable
         await NewDownloader(handler).DownloadAsync(
             _dir, RuntimeVariant.Rocm, Version, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal([UrlFor(Version), UrlFor(Version, rocm: true)], handler.Requests);
+        // 本体は Range の確認で同じ URL を 2 回要求する。
+        Assert.Equal([UrlFor(Version), UrlFor(Version, rocm: true)], handler.Requests.Distinct());
     }
 
     [Fact]
@@ -374,6 +381,35 @@ public sealed class OllamaDownloaderTests : IDisposable
             _dir, RuntimeVariant.Rocm, Version, cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.False(File.Exists(Path.Combine(_dir, ".version")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadAsync_Rocm_WhenTheSecondDownloadDoesNotFinish_KeepsTheInstalledRuntime(bool cancelled)
+    {
+        RequireWindows();
+        WriteInstalled("0.19.0:Full");
+        using var cancellation = new CancellationTokenSource();
+        var handler = new StubHandler(url =>
+        {
+            if (url == UrlFor(Version)) return SimpleArchive;
+            if (cancelled)
+            {
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+            return null;
+        });
+
+        Exception? error = await Record.ExceptionAsync(() => NewDownloader(handler).DownloadAsync(
+            _dir, RuntimeVariant.Rocm, Version, cancellationToken: cancellation.Token));
+
+        Assert.Equal(cancelled, error is OperationCanceledException);
+        Assert.Equal(!cancelled, error is RuntimeInstallException);
+        Assert.Equal([".version", "runtime"], Directory.GetFileSystemEntries(_dir).Select(Path.GetFileName).Order().ToArray());
+        Assert.Equal("0.19.0:Full", await File.ReadAllTextAsync(Path.Combine(_dir, ".version"), TestContext.Current.CancellationToken));
+        Assert.Equal("dummy", await File.ReadAllTextAsync(BinaryPath, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -428,7 +464,7 @@ public sealed class OllamaDownloaderTests : IDisposable
             _dir, RuntimeVariant.Rocm, Version, progress, TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            ["ダウンロード開始: ベースランタイム (Full)", "ダウンロード開始: ROCmライブラリ"],
+            ["ダウンロード開始: ベースランタイム", "ダウンロード開始: ROCmライブラリ"],
             progress.Items.Select(item => item.StatusMessage).Where(message => message.StartsWith("ダウンロード開始", StringComparison.Ordinal)).ToArray());
     }
 
@@ -437,7 +473,7 @@ public sealed class OllamaDownloaderTests : IDisposable
     [InlineData("0.20.2", RuntimeVariant.Full)]
     [InlineData("0.20.2", RuntimeVariant.CpuOnly)]
     [InlineData("1.2.3", RuntimeVariant.Full)]
-    [InlineData("0.20.2", RuntimeVariant.Rocm)] // ROCmは先にFull版を取得する
+    [InlineData("0.20.2", RuntimeVariant.Rocm)] // ROCmは先に本体を取得する
     public async Task DownloadAsync_NotFound_ExceptionCarriesFullDownloadUrl(string version, RuntimeVariant variant)
     {
         RequireWindows();
@@ -533,5 +569,226 @@ public sealed class OllamaDownloaderTests : IDisposable
                 _dir, RuntimeVariant.Full, Version, cancellationToken: cancellation.Token));
 
         Assert.False(File.Exists(Path.Combine(_dir, ".version")));
+    }
+
+    // --- CUDA を除いた部分取得 ---
+
+    /// <summary>Range 要求に応じるサーバー。本体の範囲は <paramref name="bodyLimit"/> バイトで切れる。</summary>
+    private sealed class RangeHandler(byte[] archive, int bodyLimit = int.MaxValue) : HttpMessageHandler
+    {
+        public long BytesRead { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RangeItemHeaderValue range = Assert.Single(request.Headers.Range!.Ranges);
+            // 配布元と同じく、末尾指定（bytes=-N）には応じない。
+            if (range.From is not { } from) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+
+            long to = Math.Min(range.To ?? long.MaxValue, archive.Length - 1);
+            int length = (int)(to - from + 1);
+            bool isBody = length > 1 && to < archive.Length - 1;
+            var body = new CountingStream(
+                archive.AsSpan((int)from, isBody ? Math.Min(length, bodyLimit) : length).ToArray(), count => BytesRead += count);
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new StreamContent(body) };
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, to, archive.Length);
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class CountingStream(byte[] content, Action<int> onRead) : MemoryStream(content)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int read = await base.ReadAsync(buffer, cancellationToken);
+            onRead(read);
+            return read;
+        }
+    }
+
+    private static string Incompressible(int length) =>
+        string.Create(length, new Random(1), (span, random) => random.GetItems<char>("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", span));
+
+    private static readonly string VulkanLibrary = Incompressible(300_000);
+
+    private static readonly byte[] ArchiveWithCuda = Zip(
+        ("ollama.exe", "binary"),
+        ("lib/ollama/cuda_v13/ggml-cuda.dll", Incompressible(2_000_000)),
+        ("lib/ollama/vulkan/ggml-vulkan.dll", VulkanLibrary),
+        ("lib/ollama/ggml-base.dll", "base"));
+
+    private string[] RuntimeFiles() =>
+        Directory.GetFiles(Path.Combine(_dir, "runtime"), "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(Path.Combine(_dir, "runtime"), path).Replace('\\', '/'))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+    [Fact]
+    public async Task DownloadAsync_CpuOnly_InstallsEverythingExceptCuda()
+    {
+        RequireWindows();
+
+        await NewDownloader(new RangeHandler(ArchiveWithCuda)).DownloadAsync(
+            _dir, RuntimeVariant.CpuOnly, Version, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ["lib/ollama/ggml-base.dll", "lib/ollama/vulkan/ggml-vulkan.dll", "ollama.exe"],
+            RuntimeFiles());
+        Assert.Equal(VulkanLibrary, await File.ReadAllTextAsync(
+            Path.Combine(_dir, "runtime", "lib", "ollama", "vulkan", "ggml-vulkan.dll"), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task DownloadAsync_CpuOnly_DoesNotFetchTheCudaLibraries()
+    {
+        RequireWindows();
+        var handler = new RangeHandler(ArchiveWithCuda);
+
+        await NewDownloader(handler).DownloadAsync(
+            _dir, RuntimeVariant.CpuOnly, Version, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.InRange(handler.BytesRead, 1, 600_000);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_CpuOnly_WithoutRangeSupport_FallsBackToTheWholeArchive()
+    {
+        RequireWindows();
+
+        await NewDownloader(Serving(ArchiveWithCuda)).DownloadAsync(
+            _dir, RuntimeVariant.CpuOnly, Version, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Contains("lib/ollama/vulkan/ggml-vulkan.dll", RuntimeFiles());
+    }
+
+    [Fact]
+    public async Task DownloadAsync_CpuOnly_ATruncatedBody_FailsAndKeepsTheInstalledRuntime()
+    {
+        RequireWindows();
+        WriteInstalled("0.19.0:Full");
+
+        await Assert.ThrowsAsync<RuntimeInstallException>(() =>
+            NewDownloader(new RangeHandler(ArchiveWithCuda, bodyLimit: 1000)).DownloadAsync(
+                _dir, RuntimeVariant.CpuOnly, Version, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal([".version", "runtime"], Directory.GetFileSystemEntries(_dir).Select(Path.GetFileName).Order().ToArray());
+        Assert.Equal("0.19.0:Full", await File.ReadAllTextAsync(Path.Combine(_dir, ".version"), TestContext.Current.CancellationToken));
+        Assert.Equal("dummy", await File.ReadAllTextAsync(BinaryPath, TestContext.Current.CancellationToken));
+    }
+
+    // --- 配備 ---
+
+    [Fact]
+    public async Task DownloadAsync_RemovesTheLibrariesOfThePreviousRuntime()
+    {
+        RequireWindows();
+        WriteInstalled("0.19.0:Full");
+        string oldLibrary = Path.Combine(_dir, "runtime", "lib", "ollama", "cuda_v12", "old.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(oldLibrary)!);
+        await File.WriteAllTextAsync(oldLibrary, "old", TestContext.Current.CancellationToken);
+
+        await NewDownloader(Serving(Zip(("ollama.exe", "binary"), ("lib/ollama/new.dll", "new")))).DownloadAsync(
+            _dir, RuntimeVariant.Full, Version, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(["lib/ollama/new.dll", "ollama.exe"], RuntimeFiles());
+    }
+
+    [Fact]
+    public async Task DownloadAsync_WhileTheRuntimeIsInUse_FailsBeforeDownloadingAndKeepsTheMarker()
+    {
+        RequireWindows();
+        WriteInstalled("0.19.0:Full");
+        using var inUse = new FileStream(BinaryPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        StubHandler handler = Serving(SimpleArchive);
+
+        await Assert.ThrowsAsync<RuntimeInstallException>(() =>
+            NewDownloader(handler).DownloadAsync(
+                _dir, RuntimeVariant.Full, Version, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Empty(handler.Requests);
+
+        Assert.Equal("0.19.0:Full", await File.ReadAllTextAsync(Path.Combine(_dir, ".version"), TestContext.Current.CancellationToken));
+    }
+
+    private sealed class CallbackProgress(Action<DownloadProgress> onReport) : IProgress<DownloadProgress>
+    {
+        public void Report(DownloadProgress value) => onReport(value);
+    }
+
+    [Fact]
+    public async Task DownloadAsync_WhenTheTemporaryArchiveCannotBeDeleted_StillSucceeds()
+    {
+        RequireWindows();
+        FileStream? scanner = null;
+        var progress = new CallbackProgress(item =>
+        {
+            // ウイルス対策ソフトのように、削除を許さない共有で開いたままにする。
+            if (item.StatusMessage!.StartsWith("展開中", StringComparison.Ordinal))
+            {
+                scanner = new FileStream(
+                    Directory.GetFiles(_dir, "download.*").Single(), FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+        });
+
+        string path;
+        try
+        {
+            path = await NewDownloader(Serving(SimpleArchive)).DownloadAsync(
+                _dir, RuntimeVariant.Full, Version, progress, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            scanner?.Dispose();
+        }
+
+        Assert.NotNull(scanner);
+        Assert.Equal("binary", await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task DownloadAsync_WhenTheRuntimeDirectoryCannotBeCreated_ThrowsRuntimeInstallException()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "runtime"), "file", TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<RuntimeInstallException>(() =>
+            NewDownloader(Serving(SimpleArchive)).DownloadAsync(
+                _dir, RuntimeVariant.Full, Version, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    private sealed class NeverRespondingHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        }
+    }
+
+    [Theory]
+    [InlineData(RuntimeVariant.CpuOnly)]
+    [InlineData(RuntimeVariant.Full)]
+    public async Task DownloadAsync_WhenTheHttpClientTimesOut_ThrowsRuntimeInstallException(RuntimeVariant variant)
+    {
+        using var client = new HttpClient(new NeverRespondingHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
+
+        await Assert.ThrowsAsync<RuntimeInstallException>(() => new OllamaDownloader(client).DownloadAsync(
+            _dir, variant, Version, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task ExtractAsync_TarZst_ExtractsTheFiles()
+    {
+        string archivePath = Path.Combine(_dir, "ollama archive.tar.zst");
+        await using (var zstd = new ZstandardStream(File.Create(archivePath), CompressionMode.Compress))
+        await using (var tar = new TarWriter(zstd))
+        {
+            await tar.WriteEntryAsync(
+                new PaxTarEntry(TarEntryType.RegularFile, "bin/ollama") { DataStream = new MemoryStream("binary"u8.ToArray()) },
+                TestContext.Current.CancellationToken);
+        }
+
+        string extractDir = Path.Combine(_dir, "extract");
+        await OllamaDownloader.ExtractAsync(archivePath, extractDir, OsPlatform.Linux, TestContext.Current.CancellationToken);
+
+        Assert.Equal("binary", await File.ReadAllTextAsync(Path.Combine(extractDir, "bin", "ollama"), TestContext.Current.CancellationToken));
     }
 }

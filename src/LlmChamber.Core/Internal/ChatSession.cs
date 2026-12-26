@@ -12,6 +12,8 @@ internal sealed class ChatSession : IChatSession
     private readonly Func<CancellationToken, Task>? _ensureInitialized;
     private readonly List<ChatMessage> _history = [];
     private readonly object _historyLock = new();
+    /// <summary>ClearHistory のたびに増やし、クリア前に始まった送信の応答だけが履歴へ残るのを防ぐ。</summary>
+    private int _historyGeneration;
 
     public ChatSession(OllamaApiClient apiClient, string model, ChatOptions? options = null,
         Func<CancellationToken, Task>? ensureInitialized = null)
@@ -54,12 +56,11 @@ internal sealed class ChatSession : IChatSession
         if (_ensureInitialized is not null)
             await _ensureInitialized(cancellationToken);
 
-        AddUserMessage(message, images);
+        var (userMessage, generation, messages) = AddUserMessage(message, images);
         bool success = false;
 
         try
         {
-            var messages = BuildOllamaMessages();
             var sb = new StringBuilder();
 
             await foreach (string chunk in _apiClient.ChatStreamAsync(
@@ -69,13 +70,13 @@ internal sealed class ChatSession : IChatSession
                 yield return chunk;
             }
 
-            AddAssistantMessage(sb.ToString());
+            AddAssistantMessage(sb.ToString(), generation);
             success = true;
         }
         finally
         {
             // API失敗・キャンセル時はユーザーメッセージをロールバック
-            if (!success) RemoveLastUserMessage();
+            if (!success) RemoveMessage(userMessage);
         }
     }
 
@@ -92,21 +93,20 @@ internal sealed class ChatSession : IChatSession
         if (_ensureInitialized is not null)
             await _ensureInitialized(cancellationToken);
 
-        AddUserMessage(message, images);
+        var (userMessage, generation, messages) = AddUserMessage(message, images);
 
         try
         {
-            var messages = BuildOllamaMessages();
             string response = await _apiClient.ChatCompleteAsync(
                 _model, messages, ResolveInferenceOptions(), cancellationToken);
 
-            AddAssistantMessage(response);
+            AddAssistantMessage(response, generation);
             return response;
         }
         catch
         {
             // API失敗時はユーザーメッセージをロールバック
-            RemoveLastUserMessage();
+            RemoveMessage(userMessage);
             throw;
         }
     }
@@ -117,39 +117,37 @@ internal sealed class ChatSession : IChatSession
         {
             // システムプロンプトは保持
             _history.RemoveAll(static m => m.Role != ChatRole.System);
+            _historyGeneration++;
         }
     }
 
-    private void AddUserMessage(string content, IReadOnlyList<byte[]>? images = null)
+    /// <summary>ユーザーの発言を履歴へ加え、その時点の送信内容を返す（並行する送信の発言が混ざらないよう一体で行う）。</summary>
+    private (ChatMessage Message, int Generation, IReadOnlyList<OllamaRequestMessage> Messages) AddUserMessage(string content, IReadOnlyList<byte[]>? images)
     {
+        ChatMessage message = images is { Count: > 0 }
+            ? ChatMessage.FromUser(content, images)
+            : ChatMessage.FromUser(content);
         lock (_historyLock)
         {
-            _history.Add(images is { Count: > 0 }
-                ? ChatMessage.FromUser(content, images)
-                : ChatMessage.FromUser(content));
+            _history.Add(message);
+            return (message, _historyGeneration, BuildOllamaMessages());
         }
     }
 
-    /// <summary>API失敗時に最後のユーザーメッセージをロールバックする。</summary>
-    private void RemoveLastUserMessage()
+    /// <summary>この送信が追加したメッセージだけを取り除く（同じ内容の別の発言は残すため参照で比べる）。</summary>
+    private void RemoveMessage(ChatMessage message)
     {
         lock (_historyLock)
         {
-            for (int i = _history.Count - 1; i >= 0; i--)
-            {
-                if (_history[i].Role == ChatRole.User)
-                {
-                    _history.RemoveAt(i);
-                    return;
-                }
-            }
+            _history.RemoveAll(m => ReferenceEquals(m, message));
         }
     }
 
-    private void AddAssistantMessage(string content)
+    private void AddAssistantMessage(string content, int generation)
     {
         lock (_historyLock)
         {
+            if (generation != _historyGeneration) return;
             _history.Add(ChatMessage.FromAssistant(content));
             TrimHistory();
         }
@@ -188,22 +186,18 @@ internal sealed class ChatSession : IChatSession
         return preset?.DefaultInferenceOptions;
     }
 
+    /// <summary>履歴を送信形式へ変換する。_historyLock を取得して呼ぶ。</summary>
     private IReadOnlyList<OllamaRequestMessage> BuildOllamaMessages()
-    {
-        lock (_historyLock)
+        => _history.Select(m => new OllamaRequestMessage
         {
-            return _history.Select(m => new OllamaRequestMessage
+            Role = m.Role switch
             {
-                Role = m.Role switch
-                {
-                    ChatRole.System => "system",
-                    ChatRole.User => "user",
-                    ChatRole.Assistant => "assistant",
-                    _ => "user",
-                },
-                Content = m.Content,
-                Images = OllamaApiClient.FilterImages(m.Images),
-            }).ToList();
-        }
-    }
+                ChatRole.System => "system",
+                ChatRole.User => "user",
+                ChatRole.Assistant => "assistant",
+                _ => "user",
+            },
+            Content = m.Content,
+            Images = OllamaApiClient.FilterImages(m.Images),
+        }).ToList();
 }

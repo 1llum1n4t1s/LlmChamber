@@ -28,7 +28,7 @@ public static class ServiceCollectionExtensions
         services.TryAddKeyedSingleton<HttpClient>(LlmChamberHttpClients.Downloader,
             (_, _) => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
         services.TryAddKeyedSingleton<HttpClient>(LlmChamberHttpClients.Api,
-            (_, _) => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
+            (_, _) => LocalHttpClient.Create());
 
         services.AddSingleton(sp => new OllamaDownloader(
             sp.GetRequiredKeyedService<HttpClient>(LlmChamberHttpClients.Downloader)));

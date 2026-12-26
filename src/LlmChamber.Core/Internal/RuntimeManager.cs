@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using Microsoft.Extensions.Options;
 
@@ -10,6 +11,7 @@ internal sealed class RuntimeManager : IRuntimeManager
     private readonly OllamaApiClient _apiClient;
     private readonly OllamaProcessManager _processManager;
     private readonly LlmChamberOptions _options;
+    private readonly SemaphoreSlim _ensureRuntimeLock = new(1, 1);
 
     public RuntimeManager(
         OllamaDownloader downloader,
@@ -27,8 +29,24 @@ internal sealed class RuntimeManager : IRuntimeManager
         IProgress<DownloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        // 同時に呼ばれても配備は1回にする（後続は配備済みのバイナリを使う）。
+        await _ensureRuntimeLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await EnsureRuntimeCoreAsync(progress, cancellationToken);
+        }
+        finally
+        {
+            _ensureRuntimeLock.Release();
+        }
+    }
+
+    private async Task<string> EnsureRuntimeCoreAsync(
+        IProgress<DownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
         var variant = _options.RuntimeVariant == RuntimeVariant.Auto
-            ? GpuDetector.DetectRecommendedVariant()
+            ? await DetectVariantAsync(cancellationToken)
             : _options.RuntimeVariant;
 
         // AutoDownloadRuntimeが無効の場合、既存バイナリのみチェック（バリアントも一致確認）
@@ -43,6 +61,19 @@ internal sealed class RuntimeManager : IRuntimeManager
 
         return await _downloader.DownloadAsync(
             _options.CacheDirectory, variant, _options.OllamaVersion, progress, cancellationToken);
+    }
+
+    private static async Task<RuntimeVariant> DetectVariantAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await Task.Run(GpuDetector.DetectRecommendedVariant, cancellationToken);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or TimeoutException)
+        {
+            throw new RuntimeInstallException(
+                $"GPUの検出に失敗しました。LlmChamberOptions.RuntimeVariant で明示的に指定できます: {ex.Message}", ex);
+        }
     }
 
     public async Task<string?> GetRuntimeVersionAsync(CancellationToken cancellationToken = default)
@@ -69,7 +100,16 @@ internal sealed class RuntimeManager : IRuntimeManager
         string versionMarkerPath = Path.Combine(_options.CacheDirectory, ".version");
         if (!File.Exists(versionMarkerPath)) return null;
 
-        string marker = (await File.ReadAllTextAsync(versionMarkerPath, cancellationToken)).Trim();
+        string marker;
+        try
+        {
+            marker = (await File.ReadAllTextAsync(versionMarkerPath, cancellationToken)).Trim();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new RuntimeInstallException($"バージョン情報を読み取れませんでした: {ex.Message}", ex);
+        }
+
         // マーカー形式: "version:variant" または "version"
         int colonIndex = marker.IndexOf(':');
         return colonIndex >= 0 ? marker[..colonIndex] : marker;
@@ -136,7 +176,14 @@ internal sealed class RuntimeManager : IRuntimeManager
             foreach (var file in new DirectoryInfo(cacheDir).EnumerateFiles("*", SearchOption.AllDirectories))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                size += file.Length;
+                try
+                {
+                    size += file.Length;
+                }
+                catch (FileNotFoundException)
+                {
+                    // 列挙後に削除された一時ファイルは数えない。
+                }
             }
             return size;
         }, cancellationToken);
@@ -147,10 +194,13 @@ internal sealed class RuntimeManager : IRuntimeManager
     /// <summary>Ollamaプロセスが起動していなければ起動する。</summary>
     private async Task EnsureProcessRunningAsync(CancellationToken cancellationToken)
     {
-        if (_processManager.IsRunning) return;
+        if (!_processManager.IsRunning)
+        {
+            string binaryPath = await EnsureRuntimeAsync(cancellationToken: cancellationToken);
+            await _processManager.StartAsync(binaryPath, cancellationToken);
+        }
 
-        string binaryPath = await EnsureRuntimeAsync(cancellationToken: cancellationToken);
-        await _processManager.StartAsync(binaryPath, cancellationToken);
+        // 別の経路が起動した直後でも、接続先が旧ポートのままにならないようにする。
         _apiClient.SetBaseUrl(_processManager.BaseUrl);
     }
 
