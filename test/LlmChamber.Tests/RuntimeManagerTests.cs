@@ -37,8 +37,9 @@ public sealed class RunningOllamaFixture : IAsyncLifetime
             {
                 Directory.Delete(_dir, recursive: true);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                // 終了処理中の実行ファイルは、削除がアクセス拒否になることがある。
                 await Task.Delay(10);
             }
         }
@@ -69,8 +70,9 @@ public sealed class RuntimeManagerTests : IClassFixture<RunningOllamaFixture>, I
             {
                 Directory.Delete(_dir, recursive: true);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                // 終了処理中の実行ファイルは、削除がアクセス拒否になることがある。
                 Thread.Sleep(10);
             }
         }

@@ -25,8 +25,9 @@ public sealed class OllamaProcessManagerTests : IAsyncDisposable
             {
                 Directory.Delete(_dir, recursive: true);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                // 終了処理中の実行ファイルは、削除がアクセス拒否になることがある。
                 await Task.Delay(10);
             }
         }
